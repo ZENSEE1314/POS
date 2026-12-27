@@ -17,8 +17,9 @@ export type BusinessType = (typeof BUSINESS_TYPES)[number];
  *  counter     quick counter sales without a table      barcode    barcode scanning, weighed items, scale labels
  *  purchasing  suppliers, purchase orders, low stock    promotions sale prices and member prices
  *  guestApp    customer app (QR, account, extras)       delivery   customer pickup and delivery orders
+ *  drinkingBuddy  Table-for-Six seat bookings matched six to a table
  */
-export const MODULES = ['tables', 'minSpend', 'reps', 'stash', 'bookings', 'kitchen', 'counter', 'barcode', 'purchasing', 'promotions', 'guestApp', 'delivery'] as const;
+export const MODULES = ['tables', 'minSpend', 'reps', 'stash', 'bookings', 'kitchen', 'counter', 'barcode', 'purchasing', 'promotions', 'guestApp', 'delivery', 'drinkingBuddy'] as const;
 export type Module = (typeof MODULES)[number];
 export type Modules = Record<Module, boolean>;
 
@@ -29,7 +30,7 @@ export type ScaleMode = (typeof SCALE_MODES)[number];
 const on = (...list: Module[]): Modules => Object.fromEntries(MODULES.map((m) => [m, list.includes(m)])) as Modules;
 
 export const MODULE_PRESETS: Record<BusinessType, Modules> = {
-  bar: on('tables', 'minSpend', 'reps', 'stash', 'bookings', 'kitchen', 'promotions', 'guestApp'),
+  bar: on('tables', 'minSpend', 'reps', 'stash', 'bookings', 'kitchen', 'promotions', 'guestApp', 'drinkingBuddy'),
   restaurant: on('tables', 'bookings', 'kitchen', 'counter', 'purchasing', 'promotions', 'guestApp', 'delivery'),
   cafe: on('tables', 'kitchen', 'counter', 'promotions', 'guestApp', 'delivery'),
   retail: on('counter', 'barcode', 'purchasing', 'promotions', 'guestApp', 'delivery'),

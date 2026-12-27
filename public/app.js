@@ -20,6 +20,7 @@ import { mountOffice, openJoinDialog } from './office.js';
 import { mountHostDesk } from './host-desk.js';
 import { mountDisplay } from './display.js';
 import { mountQueue } from './queue.js';
+import { mountBuddy } from './drinking-buddy.js';
 import { mountHome } from './home.js';
 import { hasModule, BUSINESS_TYPES, BUSINESS_CHANGED } from './business.js';
 import { initOffline, syncPillHtml, mountSyncPill, openSyncPanel, syncState, syncNow, forgetEverything, offlineSignedIn } from './offline/index.js';
@@ -41,6 +42,7 @@ const TABS = [
   { id: 'orders', mount: mountGuestOrders, perm: 'order.add', module: 'guestApp' },
   { id: 'display', mount: mountDisplay, perm: 'order.add' },
   { id: 'bookings', mount: mountBookings, module: 'bookings' },
+  { id: 'buddy', mount: mountBuddy, perm: 'booking.create', module: 'drinkingBuddy' },
   { id: 'stash', mount: mountStash, module: 'stash' },
   { id: 'stock', mount: mountStock, perm: 'admin.write' },
   { id: 'members', mount: mountMembers },

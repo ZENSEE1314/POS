@@ -152,3 +152,19 @@ Staff side: `GET /api/guest-orders?status=pending|accepted|rejected|cancelled` �
 Expires stale stash and unpaid online payments (>15 min); frees tables flagged occupied with no open bill; marks tables with an open bill occupied; settles fully-paid bills that never settled. Alerts (not auto-fixed): settled bills that are underpaid, negative stock.
 
 `POST /platform/companies/:code/active {active:false|true}`: suspend or restore a company (login blocked, sessions revoked, data kept).
+
+## Drinking-buddy tables (Table for Six)
+Module `drinkingBuddy` (404 while off); per-store settings start disabled with seat price 0. See `docs/drinking-buddy.md`.
+Staff (`booking.create` unless noted): `GET/PATCH /api/buddy/settings` (PATCH: admin.write; `{enabled, seatPriceFen, firstDrinkIncluded, cancelCutoffMinutes}`) ·
+`GET/POST /api/buddy/sessions` (POST: admin.write; `{title, startsAt, endsAt?, capacityTables, seatPriceFen?, firstDrinkIncluded?, diningTableId?}`) ·
+`GET/PATCH /api/buddy/sessions/:id` (PATCH: admin.write, incl. `status: draft|open|closed|completed|cancelled`) ·
+`POST /api/buddy/sessions/:id/match {allowPartial?}` (admin.write) -> `{tables:[{tableNo, memberIds, score}], unassigned}` ·
+`POST /api/buddy/counter-sale {sessionId, name, phone, ageRange, gender, language, vibe, drinkPref, tablePref, confirmAdult:true, paidMethod?, paid?}` -> booking with `code` (waitlist when full) ·
+`POST /api/buddy/bookings/:id/check-in {paid?, paidMethod?}` · `.../cancel` · `.../no-show` · `.../first-drink` ·
+`.../refund` (admin.write; only from `refund_pending`) · `.../block {reason?}` (admin.write) · `POST /api/buddy/unblock {phone}` (admin.write) ·
+`POST /api/buddy/reports/:id/resolve {status: resolved|dismissed}` (admin.write) ·
+`POST /api/buddy/sessions/:id/tables/:tableNo/topic-card` -> `{card:{en, zh}}` · `GET /api/buddy/topic-cards`.
+Guest (no login; booking `code` is the key): `GET /api/guest/buddy/:company/:store` -> `{enabled, sessions}` ·
+`POST /api/guest/buddy/:company/:store/book` (same questionnaire; priced seats booked unpaid) ·
+`GET /api/guest/buddy-booking/:code` -> `{booking, session, tableMates, topicCards}` ·
+`POST /api/guest/buddy-booking/:code/cancel` · `POST /api/guest/buddy-booking/:code/report {reportedBookingId, reason, block?}`.
