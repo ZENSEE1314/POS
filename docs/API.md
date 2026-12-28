@@ -153,10 +153,10 @@ Expires stale stash and unpaid online payments (>15 min); frees tables flagged o
 
 `POST /platform/companies/:code/active {active:false|true}`: suspend or restore a company (login blocked, sessions revoked, data kept).
 
-## Drinking-buddy tables (Table for Six)
-Module `drinkingBuddy` (404 while off); per-store settings start disabled with seat price 0. See `docs/drinking-buddy.md`.
-Staff (`booking.create` unless noted): `GET/PATCH /api/buddy/settings` (PATCH: admin.write; `{enabled, seatPriceFen, firstDrinkIncluded, cancelCutoffMinutes}`) ·
-`GET/POST /api/buddy/sessions` (POST: admin.write; `{title, startsAt, endsAt?, capacityTables, seatPriceFen?, firstDrinkIncluded?, diningTableId?}`) ·
+## Drinking-buddy tables (Buddy Table)
+Module `drinkingBuddy` (404 while off); per-store settings start disabled with seat price 0 and default table size 4 (2, 4 or 6 people per table). See `docs/drinking-buddy.md`.
+Staff (`booking.create` unless noted): `GET/PATCH /api/buddy/settings` (PATCH: admin.write; `{enabled, defaultTableSize?, seatPriceFen, firstDrinkIncluded, cancelCutoffMinutes}`) ·
+`GET/POST /api/buddy/sessions` (POST: admin.write; `{title, startsAt, endsAt?, capacityTables, tableSize? (2|4|6, defaults to the store setting), seatPriceFen?, firstDrinkIncluded?, diningTableId?}`; session views carry `tableSize` and `capacitySeats = capacityTables × tableSize`) ·
 `GET/PATCH /api/buddy/sessions/:id` (PATCH: admin.write, incl. `status: draft|open|closed|completed|cancelled`) ·
 `POST /api/buddy/sessions/:id/match {allowPartial?}` (admin.write) -> `{tables:[{tableNo, memberIds, score}], unassigned}` ·
 `POST /api/buddy/counter-sale {sessionId, name, phone, ageRange, gender, language, vibe, drinkPref, tablePref, confirmAdult:true, paidMethod?, paid?}` -> booking with `code` (waitlist when full) ·
