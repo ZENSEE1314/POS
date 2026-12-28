@@ -17,7 +17,7 @@ export type BusinessType = (typeof BUSINESS_TYPES)[number];
  *  counter     quick counter sales without a table      barcode    barcode scanning, weighed items, scale labels
  *  purchasing  suppliers, purchase orders, low stock    promotions sale prices and member prices
  *  guestApp    customer app (QR, account, extras)       delivery   customer pickup and delivery orders
- *  drinkingBuddy  Table-for-Six seat bookings matched six to a table
+ *  drinkingBuddy  Buddy Table seat bookings matched 2, 4 or 6 to a table
  */
 export const MODULES = ['tables', 'minSpend', 'reps', 'stash', 'bookings', 'kitchen', 'counter', 'barcode', 'purchasing', 'promotions', 'guestApp', 'delivery', 'drinkingBuddy'] as const;
 export type Module = (typeof MODULES)[number];

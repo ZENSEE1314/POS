@@ -1,6 +1,7 @@
-// AI drinking-buddy tables ("Table for Six"): guests answer a short questionnaire, buy one seat,
-// and are matched into tables of six by compatibility. Staff run sessions and sell seats at the
-// counter; guests can also book a seat themselves and manage it with the booking code they get back.
+// AI drinking-buddy tables ("Buddy Table"): guests answer a short questionnaire, buy one seat,
+// and are matched into a table of 2, 4 or 6 by compatibility (admin setting, default 4; each
+// session snapshots its size). Staff run sessions and sell seats at the counter; guests can also
+// book a seat themselves and manage it with the booking code they get back.
 // Money is integer fen like everywhere else. The seat price is set by an admin (default 0 = free).
 import { randomBytes } from 'node:crypto';
 import type { Db } from './db.ts';
@@ -9,7 +10,10 @@ import type { Actor } from './auth.ts';
 import { require_, whoOf } from './auth.ts';
 import { cleanPhone } from './phone.ts';
 
-export const TABLE_SIZE = 6;
+export const TABLE_SIZES = [2, 4, 6] as const;
+export type TableSize = (typeof TABLE_SIZES)[number];
+/** New stores/sessions default to tables of four; sessions created before migration 27 keep six. */
+export const DEFAULT_TABLE_SIZE: TableSize = 4;
 export const AGE_RANGES = ['18-24', '25-34', '35-44', '45+'] as const;
 export const GENDERS = ['woman', 'man', 'nonbinary', 'prefer_not_say'] as const;
 export const LANGUAGES = ['en', 'zh', 'id', 'ms', 'other'] as const;
@@ -91,11 +95,11 @@ function tableScore(members: BuddyProfile[]): number {
     }
   }
   let score = total / pairs;
-  // A mixed table that actually mixes reads better than six of one gender who asked for mixed.
+  // A mixed table that actually mixes reads better than one gender who asked for mixed.
   const women = members.filter((m) => m.gender === 'woman').length;
   const men = members.filter((m) => m.gender === 'man').length;
   if (members.every((m) => m.tablePref === 'mixed') && women > 0 && men > 0) {
-    score += 6 - Math.abs(women - men);
+    score += members.length - Math.abs(women - men);
   }
   return score;
 }
@@ -104,7 +108,7 @@ const fitsTable = (candidate: BuddyProfile, table: BuddyProfile[]): boolean =>
   table.every((m) => !hardIncompatible(candidate, m));
 
 /**
- * Greedy deterministic matching into tables of `tableSize` (6).
+ * Greedy deterministic matching into tables of `tableSize` (2, 4 or 6; default 4).
  * Seeds each table with the earliest-booked guest still unseated, then repeatedly adds the
  * candidate who lifts the table's mean compatibility most. Guests who cannot fill a table
  * (or who are hard-incompatible with everyone left) stay unassigned unless `allowPartial`,
@@ -115,9 +119,10 @@ export function matchTables(
   profiles: BuddyProfile[],
   opts: { tableSize?: number; maxTables?: number; allowPartial?: boolean; minPartial?: number } = {},
 ): { tables: MatchedTable[]; unassigned: number[] } {
-  const tableSize = opts.tableSize ?? TABLE_SIZE;
+  const tableSize = opts.tableSize ?? DEFAULT_TABLE_SIZE;
   const maxTables = opts.maxTables ?? Number.MAX_SAFE_INTEGER;
-  const minPartial = opts.minPartial ?? 4;
+  // A leftover table must still feel like a table: at least 4 of 6, 2 of 4, and never 1 of 2.
+  const minPartial = opts.minPartial ?? Math.max(2, tableSize - 2);
   const pool = [...profiles].sort((a, b) => a.id - b.id);
   const tables: MatchedTable[] = [];
 
@@ -209,6 +214,16 @@ const priceOf = (v: unknown, name = 'seatPriceFen'): number => {
   }
   return v;
 };
+const tableSizeOf = (v: unknown, name = 'tableSize'): TableSize => {
+  const n = typeof v === 'number' || (typeof v === 'string' && /^\d+$/.test(v.trim())) ? Number(v) : NaN;
+  if (!(TABLE_SIZES as readonly number[]).includes(n)) {
+    throw new DomainError(`${name} must be 2, 4 or 6`, 422);
+  }
+  return n as TableSize;
+};
+/** Stored sizes are checked in the DB; fall back for rows written before the column existed. */
+const storedTableSize = (v: unknown, fallback: TableSize): TableSize =>
+  (TABLE_SIZES as readonly number[]).includes(Number(v)) ? (Number(v) as TableSize) : fallback;
 
 export interface Questionnaire {
   name: string;
@@ -245,22 +260,27 @@ export function parseQuestionnaire(b: Record<string, unknown>): Questionnaire {
 const settingsView = (r: any, storeId: number) => ({
   storeId,
   enabled: Boolean(r?.enabled),
+  defaultTableSize: storedTableSize(r?.default_table_size, DEFAULT_TABLE_SIZE),
   seatPriceFen: Number(r?.seat_price_fen ?? 0),
   firstDrinkIncluded: r ? Boolean(r.first_drink_included) : true,
   cancelCutoffMinutes: Number(r?.cancel_cutoff_minutes ?? 120),
 });
 
-const sessionView = (r: any) => ({
+const sessionView = (r: any) => {
+  // Sessions from before migration 27 were tables of six, so six is their fallback.
+  const tableSize = storedTableSize(r.table_size, 6);
+  return {
   id: Number(r.id), storeId: Number(r.store_id), title: r.title,
   startsAt: Number(r.starts_at), endsAt: Number(r.ends_at),
-  capacityTables: Number(r.capacity_tables), tableSize: TABLE_SIZE,
-  capacitySeats: Number(r.capacity_tables) * TABLE_SIZE,
+  capacityTables: Number(r.capacity_tables), tableSize,
+  capacitySeats: Number(r.capacity_tables) * tableSize,
   seatPriceFen: Number(r.seat_price_fen), firstDrinkIncluded: Boolean(r.first_drink_included),
   diningTableId: r.dining_table_id === null ? null : Number(r.dining_table_id),
   status: r.status, createdAt: Number(r.created_at),
   bookedSeats: r.booked_seats === undefined ? undefined : Number(r.booked_seats),
   waitlistSeats: r.waitlist_seats === undefined ? undefined : Number(r.waitlist_seats),
-});
+  };
+};
 
 const bookingView = (r: any, opts: { staff?: boolean } = {}) => ({
   id: Number(r.id), sessionId: Number(r.session_id), code: opts.staff ? undefined : r.code,
@@ -293,6 +313,8 @@ export async function saveBuddySettings(db: Db, actor: Actor, b: Record<string, 
   const now = settingsView(await settingsRow(db, actor.storeId), actor.storeId);
   const next = {
     enabled: b.enabled === undefined ? now.enabled : b.enabled === true,
+    defaultTableSize: b.defaultTableSize === undefined && b.tableSize === undefined
+      ? now.defaultTableSize : tableSizeOf(b.defaultTableSize ?? b.tableSize, 'defaultTableSize'),
     seatPriceFen: b.seatPriceFen === undefined ? now.seatPriceFen : priceOf(b.seatPriceFen),
     firstDrinkIncluded: b.firstDrinkIncluded === undefined ? now.firstDrinkIncluded : b.firstDrinkIncluded === true,
     cancelCutoffMinutes: b.cancelCutoffMinutes === undefined ? now.cancelCutoffMinutes : Number(b.cancelCutoffMinutes),
@@ -301,11 +323,12 @@ export async function saveBuddySettings(db: Db, actor: Actor, b: Record<string, 
     throw new DomainError('cancelCutoffMinutes must be 0 to 10080', 422);
   }
   await db.run(
-    `INSERT INTO buddy_settings (store_id, enabled, seat_price_fen, first_drink_included, cancel_cutoff_minutes, updated_at, updated_by)
-     VALUES (?,?,?,?,?,?,?) ON CONFLICT (store_id) DO UPDATE SET enabled = EXCLUDED.enabled,
+    `INSERT INTO buddy_settings (store_id, enabled, default_table_size, seat_price_fen, first_drink_included, cancel_cutoff_minutes, updated_at, updated_by)
+     VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (store_id) DO UPDATE SET enabled = EXCLUDED.enabled,
+       default_table_size = EXCLUDED.default_table_size,
        seat_price_fen = EXCLUDED.seat_price_fen, first_drink_included = EXCLUDED.first_drink_included,
        cancel_cutoff_minutes = EXCLUDED.cancel_cutoff_minutes, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
-    [actor.storeId, next.enabled, next.seatPriceFen, next.firstDrinkIncluded, next.cancelCutoffMinutes, Date.now(), actor.id]);
+    [actor.storeId, next.enabled, next.defaultTableSize, next.seatPriceFen, next.firstDrinkIncluded, next.cancelCutoffMinutes, Date.now(), actor.id]);
   await audit(db, whoOf(actor), 'buddy.settings', 'store', actor.storeId, next);
   return { storeId: actor.storeId, ...next };
 }
@@ -315,7 +338,7 @@ export async function saveBuddySettings(db: Db, actor: Actor, b: Record<string, 
 export async function createBuddySession(db: Db, actor: Actor, b: Record<string, unknown>) {
   require_(actor, 'admin.write');
   const settings = settingsView(await settingsRow(db, actor.storeId), actor.storeId);
-  const title = textOf(b.title, 'title') || 'Table for Six';
+  const title = textOf(b.title, 'title') || 'Buddy Table';
   const startsAt = epochOf(b.startsAt, 'startsAt');
   const endsAt = b.endsAt === undefined ? startsAt + 3 * 60 * MINUTE_MS : epochOf(b.endsAt, 'endsAt');
   if (endsAt <= startsAt) throw new DomainError('the session must end after it starts', 422);
@@ -323,6 +346,7 @@ export async function createBuddySession(db: Db, actor: Actor, b: Record<string,
   if (!Number.isInteger(capacityTables) || capacityTables < 1 || capacityTables > MAX_TABLES) {
     throw new DomainError(`capacityTables must be 1 to ${MAX_TABLES}`, 422);
   }
+  const tableSize = b.tableSize === undefined ? settings.defaultTableSize : tableSizeOf(b.tableSize);
   const seatPriceFen = b.seatPriceFen === undefined ? settings.seatPriceFen : priceOf(b.seatPriceFen);
   const firstDrinkIncluded = b.firstDrinkIncluded === undefined ? settings.firstDrinkIncluded : b.firstDrinkIncluded === true;
   const status = b.status === undefined ? 'open' : oneOf(b.status, SESSION_STATUSES, 'status');
@@ -335,10 +359,10 @@ export async function createBuddySession(db: Db, actor: Actor, b: Record<string,
     }
   }
   const id = await db.insert(
-    `INSERT INTO buddy_sessions (store_id, title, starts_at, ends_at, capacity_tables, seat_price_fen,
-       first_drink_included, dining_table_id, status, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-    [actor.storeId, title, startsAt, endsAt, capacityTables, seatPriceFen, firstDrinkIncluded, diningTableId, status, actor.id, Date.now()]);
-  await audit(db, whoOf(actor), 'buddy.session.create', 'buddy_session', id, { title, startsAt, capacityTables, seatPriceFen });
+    `INSERT INTO buddy_sessions (store_id, title, starts_at, ends_at, capacity_tables, table_size, seat_price_fen,
+       first_drink_included, dining_table_id, status, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [actor.storeId, title, startsAt, endsAt, capacityTables, tableSize, seatPriceFen, firstDrinkIncluded, diningTableId, status, actor.id, Date.now()]);
+  await audit(db, whoOf(actor), 'buddy.session.create', 'buddy_session', id, { title, startsAt, capacityTables, tableSize, seatPriceFen });
   return sessionView(await db.one('SELECT * FROM buddy_sessions WHERE id = ?', [id]));
 }
 
@@ -355,14 +379,26 @@ export async function updateBuddySession(db: Db, actor: Actor, sessionId: number
     if (!Number.isInteger(capacityTables) || capacityTables < 1 || capacityTables > MAX_TABLES) {
       throw new DomainError(`capacityTables must be 1 to ${MAX_TABLES}`, 422);
     }
+    const tableSize = b.tableSize === undefined ? storedTableSize(s.table_size, 6) : tableSizeOf(b.tableSize);
     const seatPriceFen = b.seatPriceFen === undefined ? Number(s.seat_price_fen) : priceOf(b.seatPriceFen);
     const firstDrinkIncluded = b.firstDrinkIncluded === undefined ? Boolean(s.first_drink_included) : b.firstDrinkIncluded === true;
     const status = b.status === undefined ? s.status : oneOf(b.status, SESSION_STATUSES, 'status');
+    const booked = await t.one(
+      `SELECT COUNT(*) AS n FROM buddy_bookings WHERE session_id = ? AND status IN ('booked','checked_in')`, [sessionId]);
+    if (capacityTables * tableSize < Number(booked.n)) {
+      throw new DomainError(`${booked.n} seats are already booked; capacity cannot go below that`, 422);
+    }
     await t.run(
-      `UPDATE buddy_sessions SET title = ?, starts_at = ?, ends_at = ?, capacity_tables = ?, seat_price_fen = ?,
+      `UPDATE buddy_sessions SET title = ?, starts_at = ?, ends_at = ?, capacity_tables = ?, table_size = ?, seat_price_fen = ?,
          first_drink_included = ?, status = ? WHERE id = ?`,
-      [title, startsAt, endsAt, capacityTables, seatPriceFen, firstDrinkIncluded, status, sessionId]);
-    await audit(t, whoOf(actor), 'buddy.session.update', 'buddy_session', sessionId, { status, capacityTables, seatPriceFen });
+      [title, startsAt, endsAt, capacityTables, tableSize, seatPriceFen, firstDrinkIncluded, status, sessionId]);
+    if (tableSize !== storedTableSize(s.table_size, 6)) {
+      // Old assignments were grouped for the previous size; staff re-run matching.
+      await t.run(
+        'UPDATE buddy_bookings SET assigned_table_no = NULL, seat_no = NULL, compatibility_score = NULL WHERE session_id = ?',
+        [sessionId]);
+    }
+    await audit(t, whoOf(actor), 'buddy.session.update', 'buddy_session', sessionId, { status, capacityTables, tableSize, seatPriceFen });
     return sessionView(await t.one('SELECT * FROM buddy_sessions WHERE id = ?', [sessionId]));
   });
 }
@@ -425,7 +461,7 @@ async function bookSeat(db: Db, storeId: number, sessionId: number, q: Questionn
     if (dup) throw new DomainError('this phone already holds a seat in this session', 409);
     const taken = await t.one(
       `SELECT COUNT(*) AS n FROM buddy_bookings WHERE session_id = ? AND status IN ('booked','checked_in')`, [sessionId]);
-    const status = Number(taken.n) < Number(s.capacity_tables) * TABLE_SIZE ? 'booked' : 'waitlist';
+    const status = Number(taken.n) < Number(s.capacity_tables) * storedTableSize(s.table_size, 6) ? 'booked' : 'waitlist';
     const amountFen = Number(s.seat_price_fen);
     const paidMethod = amountFen === 0 ? 'free' : oneOf(sale.paidMethod ?? 'cash', PAY_METHODS, 'paidMethod');
     const paymentStatus = amountFen === 0 ? 'free' : sale.paid ? 'paid' : 'unpaid';
@@ -526,7 +562,9 @@ export async function runBuddyMatching(db: Db, actor: Actor, sessionId: number, 
       id: Number(r.id), ageRange: r.age_range, gender: r.gender, language: r.language, vibe: r.vibe,
       drinkPref: r.drink_pref, tablePref: r.table_pref, blockedIds: blockedBy.get(Number(r.id)) ?? [],
     }));
+    const tableSize = storedTableSize(s.table_size, 6);
     const { tables, unassigned } = matchTables(profiles, {
+      tableSize,
       maxTables: Number(s.capacity_tables),
       allowPartial: b.allowPartial === true,
     });
@@ -539,7 +577,7 @@ export async function runBuddyMatching(db: Db, actor: Actor, sessionId: number, 
       }
     }
     await audit(t, whoOf(actor), 'buddy.match', 'buddy_session', sessionId,
-      { tables: tables.length, seated: tables.reduce((n, x) => n + x.memberIds.length, 0), unassigned: unassigned.length });
+      { tableSize, tables: tables.length, seated: tables.reduce((n, x) => n + x.memberIds.length, 0), unassigned: unassigned.length });
     return { tables, unassigned };
   });
 }
@@ -554,10 +592,10 @@ async function staffBooking(t: Db, actor: Actor, bookingId: number) {
 
 /** Promote the earliest waitlisted guest into a freed seat. */
 async function promoteWaitlist(t: Db, sessionId: number): Promise<void> {
-  const s = await t.one('SELECT capacity_tables FROM buddy_sessions WHERE id = ?', [sessionId]);
+  const s = await t.one('SELECT capacity_tables, table_size FROM buddy_sessions WHERE id = ?', [sessionId]);
   const taken = await t.one(
     `SELECT COUNT(*) AS n FROM buddy_bookings WHERE session_id = ? AND status IN ('booked','checked_in')`, [sessionId]);
-  if (Number(taken.n) >= Number(s.capacity_tables) * TABLE_SIZE) return;
+  if (Number(taken.n) >= Number(s.capacity_tables) * storedTableSize(s.table_size, 6)) return;
   const next = await t.one(
     `SELECT id FROM buddy_bookings WHERE session_id = ? AND status = 'waitlist' ORDER BY id LIMIT 1 FOR UPDATE`, [sessionId]);
   if (next) await t.run(`UPDATE buddy_bookings SET status = 'booked' WHERE id = ?`, [next.id]);

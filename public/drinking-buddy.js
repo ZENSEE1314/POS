@@ -1,5 +1,5 @@
-// Drinking-buddy tab ("Table for Six"): sessions, counter seat sale with the guest questionnaire,
-// compatibility matching into tables of six, check-in, cancel/refund, reports and topic cards.
+// Drinking-buddy tab ("Buddy Table"): sessions, counter seat sale with the guest questionnaire,
+// compatibility matching into tables of 2, 4 or 6, check-in, cancel/refund, reports and topic cards.
 import { t, tOr, addStrings, getLang } from './i18n.js';
 import { get, post, patch, can } from './session.js';
 import { html, setHtml, fmtDateTime, fmtMoney, toYuanInput } from './util.js';
@@ -12,19 +12,22 @@ const LANGUAGES = ['en', 'zh', 'id', 'ms', 'other'];
 const VIBES = ['chill', 'party', 'singing'];
 const DRINKS = ['beer', 'spirits', 'wine', 'soju', 'cocktail', 'non_alcoholic', 'any'];
 const TABLE_PREFS = ['mixed', 'all_women'];
+const TABLE_SIZES = [2, 4, 6];
 const STATUS_TONE = { open: 'success', booked: 'success', checked_in: 'success', waitlist: 'warning', draft: 'neutral' };
 
 addStrings({
   en: {
     'nav.buddy': 'Buddy Tables',
-    'buddy.title': 'Table for Six — drinking buddies',
-    'buddy.intro': 'Guests buy one seat, answer a few questions, and are matched six to a table.',
+    'buddy.title': 'Buddy Table — drinking buddies',
+    'buddy.intro': 'Guests buy one seat, answer a few questions, and are matched into a table of 2, 4 or 6.',
     'buddy.settings': 'Settings', 'buddy.enabled': 'Switched on for this store',
     'buddy.seatPrice': 'Default seat price (yuan, 0 = free)', 'buddy.firstDrink': 'First drink included',
     'buddy.cutoff': 'Free-cancel cutoff (minutes before start)', 'buddy.saved': 'Settings saved.',
     'buddy.off': 'Drinking-buddy tables are switched off for this store. An admin can switch them on in Settings.',
     'buddy.newSession': 'New session', 'buddy.sessionTitle': 'Title', 'buddy.starts': 'Starts', 'buddy.ends': 'Ends',
-    'buddy.tables': 'Tables of six', 'buddy.price': 'Seat price (yuan)', 'buddy.sessions': 'Sessions',
+    'buddy.tables': 'Number of tables', 'buddy.price': 'Seat price (yuan)', 'buddy.sessions': 'Sessions',
+    'buddy.tableSize': 'People per table', 'buddy.defaultTableSize': 'Default people per table',
+    'buddy.perTable': '{n} per table', 'buddy.people': '{n} people',
     'buddy.none': 'No sessions yet. Create one to start selling seats.',
     'buddy.seats': '{booked}/{capacity} seats', 'buddy.waitlist': '{n} waitlisted',
     'buddy.sell': 'Sell a seat', 'buddy.match': 'Match tables', 'buddy.matchPartial': 'Seat leftovers as a smaller table too',
@@ -57,14 +60,16 @@ addStrings({
   },
   zh: {
     'nav.buddy': '拼桌酒友',
-    'buddy.title': '六人一桌 · 拼桌酒友',
-    'buddy.intro': '客人购买一个座位、回答几个问题，系统按匹配度六人拼成一桌。',
+    'buddy.title': '拼桌酒友',
+    'buddy.intro': '客人购买一个座位、回答几个问题，系统按匹配度拼成 2 人、4 人或 6 人一桌。',
     'buddy.settings': '设置', 'buddy.enabled': '在本店启用',
     'buddy.seatPrice': '默认座位价（元，0 = 免费）', 'buddy.firstDrink': '含第一杯酒',
     'buddy.cutoff': '免费取消截止（开始前分钟）', 'buddy.saved': '设置已保存。',
     'buddy.off': '本店尚未启用拼桌酒友，管理员可在“设置”中开启。',
     'buddy.newSession': '新建场次', 'buddy.sessionTitle': '标题', 'buddy.starts': '开始', 'buddy.ends': '结束',
-    'buddy.tables': '六人桌数量', 'buddy.price': '座位价（元）', 'buddy.sessions': '场次',
+    'buddy.tables': '桌数', 'buddy.price': '座位价（元）', 'buddy.sessions': '场次',
+    'buddy.tableSize': '每桌人数', 'buddy.defaultTableSize': '默认每桌人数',
+    'buddy.perTable': '每桌 {n} 人', 'buddy.people': '{n} 人',
     'buddy.none': '还没有场次，先新建一个开始售座。',
     'buddy.seats': '{booked}/{capacity} 个座位', 'buddy.waitlist': '{n} 人候补',
     'buddy.sell': '售座', 'buddy.match': '匹配拼桌', 'buddy.matchPartial': '剩余客人也拼成小桌',
@@ -98,6 +103,7 @@ addStrings({
 });
 
 const opts = (values, prefix) => values.map((v) => ({ value: v, label: tOr(`${prefix}.${v}`, v) }));
+const sizeOpts = () => TABLE_SIZES.map((n) => ({ value: String(n), label: t('buddy.people', { n }) }));
 const btn = (action, id, label, cls = 'btn--ghost') =>
   html`<button type="button" class="btn btn--small ${cls}" data-action="${action}" data-id="${id}">${label}</button>`;
 
@@ -109,6 +115,7 @@ export function mountBuddy(root) {
     return html`<div class="panel">
       <div class="row"><strong>${s.title}</strong> ${badge(tOr(`buddy.st.${s.status}`, s.status), STATUS_TONE[s.status] ?? 'neutral')}
         <span class="muted">${fmtDateTime(s.startsAt)} – ${fmtDateTime(s.endsAt)}</span>
+        <span>${t('buddy.perTable', { n: s.tableSize ?? 4 })}</span>
         <span>${t('buddy.seats', { booked: s.bookedSeats ?? 0, capacity: s.capacitySeats })}</span>
         ${s.waitlistSeats > 0 && html`<span class="muted">${t('buddy.waitlist', { n: s.waitlistSeats })}</span>`}
         <span>${fmtMoney(s.seatPriceFen)}${s.firstDrinkIncluded ? ` · ${t('buddy.firstDrink')}` : ''}</span></div>
@@ -199,22 +206,24 @@ export function mountBuddy(root) {
     title: t('buddy.settings'),
     fields: [
       { name: 'enabled', label: t('buddy.enabled'), type: 'checkbox', value: state.settings.enabled },
+      { name: 'defaultTableSize', label: t('buddy.defaultTableSize'), type: 'select', value: String(state.settings.defaultTableSize ?? 4), options: sizeOpts() },
       { name: 'seatPriceFen', label: t('buddy.seatPrice'), type: 'money', value: toYuanInput(state.settings.seatPriceFen) },
       { name: 'firstDrinkIncluded', label: t('buddy.firstDrink'), type: 'checkbox', value: state.settings.firstDrinkIncluded },
       { name: 'cancelCutoffMinutes', label: t('buddy.cutoff'), type: 'int', min: 0, value: state.settings.cancelCutoffMinutes },
     ],
     onSubmit: async (v) => {
-      await patch('/api/buddy/settings', { ...v, seatPriceFen: v.seatPriceFen ?? 0 });
+      await patch('/api/buddy/settings', { ...v, defaultTableSize: Number(v.defaultTableSize), seatPriceFen: v.seatPriceFen ?? 0 });
       toast(t('buddy.saved'), 'success');
       await load();
     },
   });
 
   const sessionFields = (s) => [
-    { name: 'title', label: t('buddy.sessionTitle'), type: 'text', value: s?.title ?? 'Table for Six' },
+    { name: 'title', label: t('buddy.sessionTitle'), type: 'text', value: s?.title ?? 'Buddy Table' },
     { name: 'startsAt', label: t('buddy.starts'), type: 'datetime', required: true, value: s?.startsAt ?? Date.now() + HOUR_MS },
     { name: 'endsAt', label: t('buddy.ends'), type: 'datetime', required: true, value: s?.endsAt ?? Date.now() + 4 * HOUR_MS },
     { name: 'capacityTables', label: t('buddy.tables'), type: 'int', min: 1, max: 50, value: s?.capacityTables ?? 2 },
+    { name: 'tableSize', label: t('buddy.tableSize'), type: 'select', value: String(s?.tableSize ?? state.settings.defaultTableSize ?? 4), options: sizeOpts() },
     { name: 'seatPriceFen', label: t('buddy.price'), type: 'money', value: toYuanInput(s?.seatPriceFen ?? state.settings.seatPriceFen) },
     { name: 'firstDrinkIncluded', label: t('buddy.firstDrink'), type: 'checkbox', value: s?.firstDrinkIncluded ?? state.settings.firstDrinkIncluded },
     ...(s ? [{ name: 'status', label: t('buddy.sessionStatus'), type: 'select', value: s.status, options: opts(['draft', 'open', 'closed', 'completed', 'cancelled'], 'buddy.st') }] : []),
@@ -222,14 +231,14 @@ export function mountBuddy(root) {
 
   const newSession = () => formDialog({
     title: t('buddy.newSession'), fields: sessionFields(null), submit: 'common.create',
-    onSubmit: async (v) => { await post('/api/buddy/sessions', { ...v, seatPriceFen: v.seatPriceFen ?? 0 }); await load(); },
+    onSubmit: async (v) => { await post('/api/buddy/sessions', { ...v, tableSize: Number(v.tableSize), seatPriceFen: v.seatPriceFen ?? 0 }); await load(); },
   });
 
   const editSession = (el) => {
     const s = findSession(el);
     return formDialog({
       title: t('buddy.editSession'), fields: sessionFields(s),
-      onSubmit: async (v) => { await patch(`/api/buddy/sessions/${s.id}`, { ...v, seatPriceFen: v.seatPriceFen ?? 0 }); await load(); },
+      onSubmit: async (v) => { await patch(`/api/buddy/sessions/${s.id}`, { ...v, tableSize: Number(v.tableSize), seatPriceFen: v.seatPriceFen ?? 0 }); await load(); },
     });
   };
 

@@ -1,18 +1,22 @@
-# Drinking-buddy tables — "Table for Six"
+# Drinking-buddy tables — "Buddy Table"
 
-Guests buy **one seat**, answer a short questionnaire, and are matched **six to a table**
-by compatibility. Built for the Level 1 KTV lounge, but it is a normal NightPOS module:
+Guests buy **one seat**, answer a short questionnaire, and are matched **2, 4 or 6 to a
+table** by compatibility (table size is an admin setting, default **4**). Built for the Level 1 KTV lounge, but it is a normal NightPOS module:
 any bar company can switch it on per store.
 
 ## How a night runs
 
 1. **Admin setup (once per store):** Buddy Tables tab → **Settings** → switch on,
-   set the default seat price (yuan; `0` = free), first-drink included or not, and the
-   free-cancel cutoff (minutes before the session starts). Settings start **off** with a
-   free seat, so nothing sells until an admin opts in.
-2. **Create a session** (admin): title, start/end, how many tables of six, seat price
-   (prefilled from Settings; changing it later does not reprice seats already sold),
-   first-drink flag.
+   set the **default people per table (2, 4 or 6; starts at 4)**, the default seat price
+   (yuan; `0` = free), first-drink included or not, and the free-cancel cutoff (minutes
+   before the session starts). Settings start **off** with a free seat, so nothing sells
+   until an admin opts in.
+2. **Create a session** (admin): title, start/end, how many tables, **people per table**
+   (prefilled from Settings; the session snapshots it, so changing Settings later does not
+   resize sessions already created), seat price (also prefilled; changing it later does not
+   reprice seats already sold), first-drink flag. Capacity in seats is tables × people per
+   table. Editing a session's size clears its table assignments (re-run matching) and is
+   refused if it would drop capacity below seats already booked.
 3. **Sell seats at the counter:** Buddy Tables → **Sell a seat**. Staff take the
    questionnaire — name, phone, age range (18-24 / 25-34 / 35-44 / 45+), gender,
    language (English / Chinese / Indonesian / Malay / other), vibe
@@ -23,9 +27,10 @@ any bar company can switch it on per store.
    sessions, `POST .../book` takes the same questionnaire and returns the booking code.
    Priced guest seats are booked **unpaid** and paid at the door (staff tick paid at
    check-in); free seats need no payment.
-5. **Match tables** (admin): guests are seated six to a table (see Matching). Run it
-   again any time before the session; assignments are rebuilt from booked/checked-in
-   guests. Tick "seat leftovers as a smaller table" to seat a remainder of 4–5.
+5. **Match tables** (admin): guests are seated at the session's table size (see Matching).
+   Run it again any time before the session; assignments are rebuilt from booked/checked-in
+   guests. Tick "seat leftovers as a smaller table" to seat a remainder (4–5 of a 6-table,
+   2–3 of a 4-table; a single leftover of a 2-table stays unseated).
 6. **Check-in** at the door, **first drink** redeemed once at the bar.
 7. **Topic cards:** per table, draw a card (24 bilingual cards, no repeats until the
    deck runs out). Guests see their table's cards with their booking code.
@@ -65,7 +70,10 @@ Deterministic greedy matching (`matchTables` in `src/drinking-buddy.ts`, unit-te
 ## Data
 
 Migration 26 adds `buddy_settings`, `buddy_sessions`, `buddy_bookings`, `buddy_reports`,
-`buddy_guest_blocks`, `buddy_blocks`, `buddy_topic_draws`. Money is integer fen.
+`buddy_guest_blocks`, `buddy_blocks`, `buddy_topic_draws`. Migration 27 adds the table
+size: `buddy_settings.default_table_size` (default 4) and `buddy_sessions.table_size`
+(existing sessions keep 6, the size they were sold as; new sessions snapshot the setting
+or an explicit 2/4/6). Money is integer fen.
 One active seat per phone per session is enforced by a partial unique index.
 
 ## Not in v1

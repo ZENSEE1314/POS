@@ -6,7 +6,7 @@ import { openDb } from '../src/db.ts';
 import type { Db } from '../src/db.ts';
 import { createApp } from '../src/app.ts';
 import { seed } from '../src/seed.ts';
-import { compatibility, hardIncompatible, matchTables, TABLE_SIZE } from '../src/drinking-buddy.ts';
+import { compatibility, hardIncompatible, matchTables, DEFAULT_TABLE_SIZE, TABLE_SIZES } from '../src/drinking-buddy.ts';
 import type { BuddyProfile } from '../src/drinking-buddy.ts';
 
 const profile = (id: number, over: Partial<BuddyProfile> = {}): BuddyProfile => ({
@@ -16,18 +16,40 @@ const profile = (id: number, over: Partial<BuddyProfile> = {}): BuddyProfile => 
 
 // ---------- matching logic ----------
 
-test('matching: twelve similar guests fill two tables of six', () => {
+test('matching: default size is four; twelve similar guests fill two tables of six when asked', () => {
+  assert.equal(DEFAULT_TABLE_SIZE, 4);
+  assert.deepEqual([...TABLE_SIZES], [2, 4, 6]);
+  const eight = Array.from({ length: 8 }, (_, i) => profile(i + 1, { gender: i % 2 ? 'man' : 'woman' }));
+  const byDefault = matchTables(eight);
+  assert.deepEqual(byDefault.tables.map((x) => x.memberIds.length), [4, 4]);
+  assert.equal(byDefault.unassigned.length, 0);
   const guests = Array.from({ length: 12 }, (_, i) => profile(i + 1, { gender: i % 2 ? 'man' : 'woman' }));
-  const { tables, unassigned } = matchTables(guests);
+  const { tables, unassigned } = matchTables(guests, { tableSize: 6 });
   assert.equal(tables.length, 2);
-  assert.ok(tables.every((x) => x.memberIds.length === TABLE_SIZE));
+  assert.ok(tables.every((x) => x.memberIds.length === 6));
   assert.equal(unassigned.length, 0);
+});
+
+test('matching: tables of two and four group exactly that many', () => {
+  const six = Array.from({ length: 6 }, (_, i) => profile(i + 1, { gender: i % 2 ? 'man' : 'woman' }));
+  const pairs = matchTables(six, { tableSize: 2 });
+  assert.deepEqual(pairs.tables.map((x) => x.memberIds.length), [2, 2, 2]);
+  assert.equal(pairs.unassigned.length, 0);
+  const fours = matchTables(six.slice(0, 4), { tableSize: 4 });
+  assert.deepEqual(fours.tables.map((x) => x.memberIds.length), [4]);
+  // A single leftover never becomes a table of one, even with partial tables allowed.
+  const odd = matchTables(six.slice(0, 3), { tableSize: 2, allowPartial: true });
+  assert.deepEqual(odd.tables.map((x) => x.memberIds.length), [2]);
+  assert.equal(odd.unassigned.length, 1);
+  // Leftovers of a four-table may seat as a smaller table of two or three.
+  const seven = matchTables(Array.from({ length: 7 }, (_, i) => profile(i + 1)), { tableSize: 4, allowPartial: true });
+  assert.deepEqual(seven.tables.map((x) => x.memberIds.length), [4, 3]);
 });
 
 test('matching: language and vibe pull guests together', () => {
   const chillEn = Array.from({ length: 6 }, (_, i) => profile(i + 1));
   const partyZh = Array.from({ length: 6 }, (_, i) => profile(i + 7, { language: 'zh', vibe: 'party', gender: 'man' }));
-  const { tables } = matchTables([...partyZh, ...chillEn]); // shuffled input order
+  const { tables } = matchTables([...partyZh, ...chillEn], { tableSize: 6 }); // shuffled input order
   const first = tables.find((x) => x.memberIds.includes(1))!;
   assert.deepEqual([...first.memberIds].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6]);
   const second = tables.find((x) => x.memberIds.includes(7))!;
@@ -39,7 +61,7 @@ test('matching: all-women preference is a hard rule', () => {
   const men = Array.from({ length: 6 }, (_, i) => profile(i + 7, { gender: 'man' }));
   assert.equal(hardIncompatible(women[0], men[0]), true);
   assert.equal(compatibility(women[0], men[0]), -Infinity);
-  const { tables } = matchTables([...women, ...men]);
+  const { tables } = matchTables([...women, ...men], { tableSize: 6 });
   const womensTable = tables.find((x) => x.memberIds.includes(1))!;
   assert.ok(womensTable.memberIds.every((id) => id <= 6));
 });
@@ -47,24 +69,24 @@ test('matching: all-women preference is a hard rule', () => {
 test('matching: blocked pairs are never seated together', () => {
   const guests = Array.from({ length: 12 }, (_, i) => profile(i + 1));
   guests[0].blockedIds = [2];
-  const { tables } = matchTables(guests);
+  const { tables } = matchTables(guests, { tableSize: 6 });
   const tableOf1 = tables.find((x) => x.memberIds.includes(1))!;
   assert.ok(!tableOf1.memberIds.includes(2));
 });
 
 test('matching: leftovers stay unseated unless partial tables are allowed', () => {
   const seven = Array.from({ length: 7 }, (_, i) => profile(i + 1));
-  const strict = matchTables(seven);
+  const strict = matchTables(seven, { tableSize: 6 });
   assert.equal(strict.tables.length, 1);
   assert.equal(strict.unassigned.length, 1);
-  const partial = matchTables(Array.from({ length: 10 }, (_, i) => profile(i + 1)), { allowPartial: true });
+  const partial = matchTables(Array.from({ length: 10 }, (_, i) => profile(i + 1)), { tableSize: 6, allowPartial: true });
   assert.deepEqual(partial.tables.map((x) => x.memberIds.length), [6, 4]);
   assert.equal(partial.unassigned.length, 0);
 });
 
 test('matching: capacity caps the number of tables', () => {
   const guests = Array.from({ length: 18 }, (_, i) => profile(i + 1));
-  const { tables, unassigned } = matchTables(guests, { maxTables: 2 });
+  const { tables, unassigned } = matchTables(guests, { tableSize: 6, maxTables: 2 });
   assert.equal(tables.length, 2);
   assert.equal(unassigned.length, 6);
 });
@@ -125,24 +147,28 @@ test('settings default to off with a free seat, and only an admin changes them',
   const beforeSettings = await call('GET', '/api/buddy/settings', undefined, tokens.host);
   assert.equal(beforeSettings.json.enabled, false);
   assert.equal(beforeSettings.json.seatPriceFen, 0);
+  assert.equal(beforeSettings.json.defaultTableSize, 4);
   const denied = await call('PATCH', '/api/buddy/settings', { enabled: true }, tokens.host);
   assert.equal(denied.status, 403);
+  assert.equal((await call('PATCH', '/api/buddy/settings', { defaultTableSize: 3 }, tokens.manager)).status, 422);
   const saved = await call('PATCH', '/api/buddy/settings',
-    { enabled: true, seatPriceFen: 5000, firstDrinkIncluded: true, cancelCutoffMinutes: 120 }, tokens.manager);
+    { enabled: true, defaultTableSize: 6, seatPriceFen: 5000, firstDrinkIncluded: true, cancelCutoffMinutes: 120 }, tokens.manager);
   assert.equal(saved.json.enabled, true);
   assert.equal(saved.json.seatPriceFen, 5000);
+  assert.equal(saved.json.defaultTableSize, 6);
 });
 
 test('admin creates a session; counter sells seats with the questionnaire', async () => {
   const denied = await call('POST', '/api/buddy/sessions', { startsAt: Date.now() + 3_600_000 }, tokens.cashier);
   assert.equal(denied.status, 403);
   const created = await call('POST', '/api/buddy/sessions', {
-    title: 'Friday Table for Six', startsAt: Date.now() + 24 * 3_600_000, capacityTables: 1,
+    title: 'Friday Buddy Table', startsAt: Date.now() + 24 * 3_600_000, capacityTables: 1,
   }, tokens.manager);
   assert.equal(created.status, 200);
   sessionId = created.json.id;
   assert.equal(created.json.seatPriceFen, 5000); // admin default price
   assert.equal(created.json.firstDrinkIncluded, true);
+  assert.equal(created.json.tableSize, 6); // snapshotted from the store setting
   assert.equal(created.json.capacitySeats, 6);
 
   // Under-18 confirmation and all-women misuse are refused.
@@ -240,7 +266,7 @@ test('guest self-booking lists open sessions and books unpaid; staff block stops
   assert.ok(listing.json.sessions.some((s: any) => s.id === sessionId));
 
   const created = await call('POST', '/api/buddy/sessions', {
-    title: 'Saturday Table for Six', startsAt: Date.now() + 48 * 3_600_000, capacityTables: 2, seatPriceFen: 0,
+    title: 'Saturday Buddy Table', startsAt: Date.now() + 48 * 3_600_000, capacityTables: 2, seatPriceFen: 0,
   }, tokens.manager);
   const freeSession = created.json.id;
   assert.equal(created.json.seatPriceFen, 0);
@@ -266,4 +292,72 @@ test('guest self-booking lists open sessions and books unpaid; staff block stops
   // Guest cancel by code.
   const cancelled = await call('POST', `/api/guest/buddy-booking/${again.json.code}/cancel`, {});
   assert.equal(cancelled.json.status, 'cancelled');
+});
+
+test('table size 4 is the default, 2 and 6 are per-session choices, capacity follows size', async () => {
+  // Back to the default store setting; new sessions snapshot it unless told otherwise.
+  const saved = await call('PATCH', '/api/buddy/settings', { defaultTableSize: 4 }, tokens.manager);
+  assert.equal(saved.json.defaultTableSize, 4);
+  assert.equal((await call('POST', '/api/buddy/sessions',
+    { startsAt: Date.now() + 72 * 3_600_000, tableSize: 5 }, tokens.manager)).status, 422);
+
+  const four = await call('POST', '/api/buddy/sessions', {
+    title: 'Buddy Table four', startsAt: Date.now() + 72 * 3_600_000, capacityTables: 1, seatPriceFen: 0,
+  }, tokens.manager);
+  assert.equal(four.json.tableSize, 4);
+  assert.equal(four.json.capacitySeats, 4);
+  for (let n = 30; n <= 34; n++) {
+    const sale = await call('POST', '/api/buddy/counter-sale',
+      { sessionId: four.json.id, ...questionnaire(n), paid: true }, tokens.cashier);
+    assert.equal(sale.json.status, n <= 33 ? 'booked' : 'waitlist', `guest ${n}`);
+  }
+  const matched4 = await call('POST', `/api/buddy/sessions/${four.json.id}/match`, {}, tokens.manager);
+  assert.deepEqual(matched4.json.tables.map((x: any) => x.memberIds.length), [4]);
+  // Shrinking below the seats already booked is refused.
+  assert.equal((await call('PATCH', `/api/buddy/sessions/${four.json.id}`,
+    { tableSize: 2 }, tokens.manager)).status, 422);
+
+  const two = await call('POST', '/api/buddy/sessions', {
+    title: 'Buddy Table two', startsAt: Date.now() + 96 * 3_600_000, capacityTables: 2, tableSize: 2, seatPriceFen: 0,
+  }, tokens.manager);
+  assert.equal(two.json.tableSize, 2);
+  assert.equal(two.json.capacitySeats, 4);
+  for (let n = 40; n <= 44; n++) {
+    const sale = await call('POST', '/api/buddy/counter-sale',
+      { sessionId: two.json.id, ...questionnaire(n), paid: true }, tokens.cashier);
+    assert.equal(sale.json.status, n <= 43 ? 'booked' : 'waitlist', `guest ${n}`);
+  }
+  const matched2 = await call('POST', `/api/buddy/sessions/${two.json.id}/match`, {}, tokens.manager);
+  assert.deepEqual(matched2.json.tables.map((x: any) => x.memberIds.length), [2, 2]);
+  // Changing the size clears assignments grouped for the old size; staff re-run matching.
+  const resized = await call('PATCH', `/api/buddy/sessions/${two.json.id}`, { tableSize: 4 }, tokens.manager);
+  assert.equal(resized.json.tableSize, 4);
+  assert.equal(resized.json.capacitySeats, 8);
+  const detail2 = await call('GET', `/api/buddy/sessions/${two.json.id}`, undefined, tokens.host);
+  assert.ok(detail2.json.bookings.every((b: any) => b.assignedTableNo === null));
+
+  const six = await call('POST', '/api/buddy/sessions', {
+    title: 'Buddy Table six', startsAt: Date.now() + 120 * 3_600_000, capacityTables: 1, tableSize: 6, seatPriceFen: 0,
+  }, tokens.manager);
+  assert.equal(six.json.tableSize, 6);
+  assert.equal(six.json.capacitySeats, 6);
+});
+
+test('migration 27 defaults: settings 4, pre-existing sessions stay 6', async () => {
+  const cols = await db.all(
+    `SELECT table_name, column_name, column_default FROM information_schema.columns
+     WHERE (table_name = 'buddy_settings' AND column_name = 'default_table_size')
+        OR (table_name = 'buddy_sessions' AND column_name = 'table_size')`);
+  const byKey = Object.fromEntries(cols.map((c: any) => [`${c.table_name}.${c.column_name}`, String(c.column_default)]));
+  assert.match(byKey['buddy_settings.default_table_size'], /^4/);
+  assert.match(byKey['buddy_sessions.table_size'], /^6/);
+  // A session row written without a size (as pre-migration rows were) reads back as six.
+  const settings = await call('GET', '/api/buddy/settings', undefined, tokens.manager);
+  const legacyId = await db.insert(
+    `INSERT INTO buddy_sessions (store_id, title, starts_at, ends_at, capacity_tables, created_at)
+     VALUES (?,?,?,?,?,?)`,
+    [settings.json.storeId, 'Legacy session', Date.now() + 3_600_000, Date.now() + 4 * 3_600_000, 1, Date.now()]);
+  const legacy = await call('GET', `/api/buddy/sessions/${legacyId}`, undefined, tokens.host);
+  assert.equal(legacy.json.session.tableSize, 6);
+  assert.equal(legacy.json.session.capacitySeats, 6);
 });

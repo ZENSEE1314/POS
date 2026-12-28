@@ -765,6 +765,19 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       'CREATE INDEX IF NOT EXISTS buddy_topic_draws_session ON buddy_topic_draws (session_id, table_no)',
     ],
   },
+  {
+    // Buddy Table size is now a choice: 2, 4 or 6 people per table. The store setting
+    // defaults to 4 for new sessions; existing sessions keep 6, the size they were sold as.
+    // New sessions snapshot the setting (or an explicit size) in code, so the session
+    // column default only ever applies to rows that predate this migration.
+    id: 27,
+    statements: [
+      `ALTER TABLE buddy_settings ADD COLUMN IF NOT EXISTS default_table_size INT NOT NULL DEFAULT 4
+         CHECK (default_table_size IN (2,4,6))`,
+      `ALTER TABLE buddy_sessions ADD COLUMN IF NOT EXISTS table_size INT NOT NULL DEFAULT 6
+         CHECK (table_size IN (2,4,6))`,
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {
