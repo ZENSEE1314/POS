@@ -155,16 +155,20 @@ Expires stale stash and unpaid online payments (>15 min); frees tables flagged o
 
 ## Drinking-buddy tables (Buddy Table)
 Module `drinkingBuddy` (404 while off); per-store settings start disabled with seat price 0 and default table size 4 (2, 4 or 6 people per table). See `docs/drinking-buddy.md`.
-Staff (`booking.create` unless noted): `GET/PATCH /api/buddy/settings` (PATCH: admin.write; `{enabled, defaultTableSize?, seatPriceFen, firstDrinkIncluded, cancelCutoffMinutes}`) ·
+Staff (`booking.create` unless noted): `GET/PATCH /api/buddy/settings` (PATCH: admin.write; `{enabled, defaultTableSize?, seatPriceFen, firstDrinkIncluded, cancelCutoffMinutes, allowUserCreate?, userMaxActive?, timezone?}`) ·
 `GET/POST /api/buddy/sessions` (POST: admin.write; `{title, startsAt, endsAt?, capacityTables, tableSize? (2|4|6, defaults to the store setting), seatPriceFen?, firstDrinkIncluded?, diningTableId?}`; session views carry `tableSize` and `capacitySeats = capacityTables × tableSize`) ·
 `GET/PATCH /api/buddy/sessions/:id` (PATCH: admin.write, incl. `status: draft|open|closed|completed|cancelled`) ·
+`POST /api/buddy/sessions/:id/remove` (admin.write; moderation — cancels the session and every seat, incl. guest-created tables; staff session views carry `origin: staff|guest`, `hostName`, `pendingSeats`) ·
 `POST /api/buddy/sessions/:id/match {allowPartial?}` (admin.write) -> `{tables:[{tableNo, memberIds, score}], unassigned}` ·
 `POST /api/buddy/counter-sale {sessionId, name, phone, ageRange, gender, language, vibe, drinkPref, tablePref, confirmAdult:true, paidMethod?, paid?}` -> booking with `code` (waitlist when full) ·
 `POST /api/buddy/bookings/:id/check-in {paid?, paidMethod?}` · `.../cancel` · `.../no-show` · `.../first-drink` ·
 `.../refund` (admin.write; only from `refund_pending`) · `.../block {reason?}` (admin.write) · `POST /api/buddy/unblock {phone}` (admin.write) ·
 `POST /api/buddy/reports/:id/resolve {status: resolved|dismissed}` (admin.write) ·
 `POST /api/buddy/sessions/:id/tables/:tableNo/topic-card` -> `{card:{en, zh}}` · `GET /api/buddy/topic-cards`.
-Guest (no login; booking `code` is the key): `GET /api/guest/buddy/:company/:store` -> `{enabled, sessions}` ·
-`POST /api/guest/buddy/:company/:store/book` (same questionnaire; priced seats booked unpaid) ·
-`GET /api/guest/buddy-booking/:code` -> `{booking, session, tableMates, topicCards}` ·
-`POST /api/guest/buddy-booking/:code/cancel` · `POST /api/guest/buddy-booking/:code/report {reportedBookingId, reason, block?}`.
+Guest (no login; booking `code` is the key; customer app screen `/g/:company/buddy`): `GET /api/guest/buddy/:company/:store` -> `{enabled, allowUserCreate, defaultTableSize, seatPriceFen, timezone, sessions}` (invite codes never listed) ·
+`POST /api/guest/buddy/:company/:store/book {sessionId, inviteCode?, ...questionnaire}` (priced seats booked unpaid; joining a guest table without its invite code is `approval: pending` until the host approves, with it straight in) ·
+`POST /api/guest/buddy/:company/:store/create {title?, startsAt, endsAt?, tableSize: 2|4|6, approvalRequired?, ...questionnaire}` -> `{session, booking, inviteCode}` — a guest creates their own one-table session, host questionnaire is the first seat; price/first-drink come from admin settings (any price in the request is ignored); start/end must sit inside venue hours Sun-Thu 17:00-02:00, Fri-Sat 17:00-03:00 in the settings timezone; max `userMaxActive` upcoming tables per host phone (429), 5 creations/day/phone, 10/hour/IP ·
+`GET /api/guest/buddy/:company/:store/invite/:code` -> `{session}` (what an invite link shows) ·
+`GET /api/guest/buddy-booking/:code` -> `{booking, session, tableMates, topicCards, members, pendingRequests}` (`session.inviteCode` + `pendingRequests` only for the host) ·
+`POST /api/guest/buddy-booking/:code/cancel` (host cancelling cancels their whole table) · `.../cancel-session` (host) ·
+`.../approve {bookingId}` · `.../reject {bookingId}` (host only) · `.../report {reportedBookingId, reason, block?}`.

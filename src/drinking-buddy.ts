@@ -3,6 +3,9 @@
 // session snapshots its size). Staff run sessions and sell seats at the counter; guests can also
 // book a seat themselves and manage it with the booking code they get back.
 // Money is integer fen like everywhere else. The seat price is set by an admin (default 0 = free).
+// Guests can also create their own one-table session: the host takes the first seat, friends join
+// with the invite link (straight in) or ask to join and the host approves. A guest host never
+// sets a price — user tables use the admin seat price like every other session.
 import { randomBytes } from 'node:crypto';
 import type { Db } from './db.ts';
 import { audit, DomainError } from './db.ts';
@@ -26,6 +29,10 @@ const MAX_PRICE_FEN = 100_000_000;
 const MAX_TABLES = 50;
 const MAX_TEXT = 80;
 const MINUTE_MS = 60_000;
+/** Spam guards for guest-created tables, on top of the per-IP route limiter. */
+export const USER_CREATE_MAX_PER_DAY = 5;
+const USER_CREATE_HORIZON_MS = 60 * 24 * 60 * MINUTE_MS;
+const USER_CREATE_GRACE_MS = 30 * MINUTE_MS;
 
 export type AgeRange = (typeof AGE_RANGES)[number];
 export type Gender = (typeof GENDERS)[number];
@@ -264,9 +271,12 @@ const settingsView = (r: any, storeId: number) => ({
   seatPriceFen: Number(r?.seat_price_fen ?? 0),
   firstDrinkIncluded: r ? Boolean(r.first_drink_included) : true,
   cancelCutoffMinutes: Number(r?.cancel_cutoff_minutes ?? 120),
+  allowUserCreate: r ? r.allow_user_create !== false : true,
+  userMaxActive: Number(r?.user_max_active ?? 2),
+  timezone: r?.timezone || 'Asia/Jakarta',
 });
 
-const sessionView = (r: any) => {
+const sessionView = (r: any, opts: { inviteCode?: boolean } = {}) => {
   // Sessions from before migration 27 were tables of six, so six is their fallback.
   const tableSize = storedTableSize(r.table_size, 6);
   return {
@@ -277,8 +287,15 @@ const sessionView = (r: any) => {
   seatPriceFen: Number(r.seat_price_fen), firstDrinkIncluded: Boolean(r.first_drink_included),
   diningTableId: r.dining_table_id === null ? null : Number(r.dining_table_id),
   status: r.status, createdAt: Number(r.created_at),
+  origin: r.origin ?? 'staff', hostName: r.host_name ?? null,
+  hostPhone: opts.inviteCode ? (r.host_phone ?? null) : undefined,
+  approvalRequired: Boolean(r.approval_required),
+  // The invite code is the host's (and staff moderation's) secret: never in the guest list,
+  // or anyone could skip the host's approval with it.
+  inviteCode: opts.inviteCode ? (r.invite_code ?? null) : undefined,
   bookedSeats: r.booked_seats === undefined ? undefined : Number(r.booked_seats),
   waitlistSeats: r.waitlist_seats === undefined ? undefined : Number(r.waitlist_seats),
+  pendingSeats: r.pending_seats === undefined ? undefined : Number(r.pending_seats),
   };
 };
 
@@ -289,7 +306,8 @@ const bookingView = (r: any, opts: { staff?: boolean } = {}) => ({
   ageRange: r.age_range, gender: r.gender, language: r.language, vibe: r.vibe,
   drinkPref: r.drink_pref, tablePref: r.table_pref, status: r.status,
   paymentStatus: r.payment_status, amountFen: Number(r.amount_fen), paidMethod: r.paid_method,
-  source: r.source, firstDrinkIncluded: Boolean(r.first_drink_included),
+  source: r.source, isHost: Boolean(r.is_host), approval: r.approval ?? 'approved',
+  firstDrinkIncluded: Boolean(r.first_drink_included),
   firstDrinkRedeemedAt: r.first_drink_redeemed_at === null ? null : Number(r.first_drink_redeemed_at),
   assignedTableNo: r.assigned_table_no === null ? null : Number(r.assigned_table_no),
   seatNo: r.seat_no === null ? null : Number(r.seat_no),
@@ -318,17 +336,30 @@ export async function saveBuddySettings(db: Db, actor: Actor, b: Record<string, 
     seatPriceFen: b.seatPriceFen === undefined ? now.seatPriceFen : priceOf(b.seatPriceFen),
     firstDrinkIncluded: b.firstDrinkIncluded === undefined ? now.firstDrinkIncluded : b.firstDrinkIncluded === true,
     cancelCutoffMinutes: b.cancelCutoffMinutes === undefined ? now.cancelCutoffMinutes : Number(b.cancelCutoffMinutes),
+    allowUserCreate: b.allowUserCreate === undefined ? now.allowUserCreate : b.allowUserCreate === true,
+    userMaxActive: b.userMaxActive === undefined ? now.userMaxActive : Number(b.userMaxActive),
+    timezone: b.timezone === undefined ? now.timezone : textOf(b.timezone, 'timezone', 64),
   };
+  if (!Number.isInteger(next.userMaxActive) || next.userMaxActive < 1 || next.userMaxActive > 10) {
+    throw new DomainError('userMaxActive must be 1 to 10', 422);
+  }
+  try { new Intl.DateTimeFormat('en-GB', { timeZone: next.timezone }); } catch {
+    throw new DomainError('timezone must be an IANA timezone like Asia/Jakarta', 422);
+  }
   if (!Number.isInteger(next.cancelCutoffMinutes) || next.cancelCutoffMinutes < 0 || next.cancelCutoffMinutes > 7 * 24 * 60) {
     throw new DomainError('cancelCutoffMinutes must be 0 to 10080', 422);
   }
   await db.run(
-    `INSERT INTO buddy_settings (store_id, enabled, default_table_size, seat_price_fen, first_drink_included, cancel_cutoff_minutes, updated_at, updated_by)
-     VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (store_id) DO UPDATE SET enabled = EXCLUDED.enabled,
+    `INSERT INTO buddy_settings (store_id, enabled, default_table_size, seat_price_fen, first_drink_included, cancel_cutoff_minutes,
+       allow_user_create, user_max_active, timezone, updated_at, updated_by)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (store_id) DO UPDATE SET enabled = EXCLUDED.enabled,
        default_table_size = EXCLUDED.default_table_size,
        seat_price_fen = EXCLUDED.seat_price_fen, first_drink_included = EXCLUDED.first_drink_included,
-       cancel_cutoff_minutes = EXCLUDED.cancel_cutoff_minutes, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
-    [actor.storeId, next.enabled, next.defaultTableSize, next.seatPriceFen, next.firstDrinkIncluded, next.cancelCutoffMinutes, Date.now(), actor.id]);
+       cancel_cutoff_minutes = EXCLUDED.cancel_cutoff_minutes, allow_user_create = EXCLUDED.allow_user_create,
+       user_max_active = EXCLUDED.user_max_active, timezone = EXCLUDED.timezone,
+       updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+    [actor.storeId, next.enabled, next.defaultTableSize, next.seatPriceFen, next.firstDrinkIncluded, next.cancelCutoffMinutes,
+      next.allowUserCreate, next.userMaxActive, next.timezone, Date.now(), actor.id]);
   await audit(db, whoOf(actor), 'buddy.settings', 'store', actor.storeId, next);
   return { storeId: actor.storeId, ...next };
 }
@@ -404,14 +435,15 @@ export async function updateBuddySession(db: Db, actor: Actor, sessionId: number
 }
 
 const SESSION_COUNTS = `, (SELECT COUNT(*) FROM buddy_bookings x WHERE x.session_id = s.id AND x.status IN ('booked','checked_in')) AS booked_seats,
-  (SELECT COUNT(*) FROM buddy_bookings x WHERE x.session_id = s.id AND x.status = 'waitlist') AS waitlist_seats`;
+  (SELECT COUNT(*) FROM buddy_bookings x WHERE x.session_id = s.id AND x.status = 'waitlist' AND x.approval = 'approved') AS waitlist_seats,
+  (SELECT COUNT(*) FROM buddy_bookings x WHERE x.session_id = s.id AND x.approval = 'pending') AS pending_seats`;
 
 export async function listBuddySessions(db: Db, actor: Actor) {
   require_(actor, 'booking.create');
   const rows = await db.all(
     `SELECT s.* ${SESSION_COUNTS} FROM buddy_sessions s WHERE s.store_id = ? AND s.ends_at >= ?
      ORDER BY s.starts_at LIMIT 100`, [actor.storeId, Date.now() - 24 * 60 * MINUTE_MS]);
-  return rows.map(sessionView);
+  return rows.map((r) => sessionView(r, { inviteCode: true }));
 }
 
 export async function buddySessionDetail(db: Db, actor: Actor, sessionId: number) {
@@ -426,7 +458,7 @@ export async function buddySessionDetail(db: Db, actor: Actor, sessionId: number
      WHERE r.session_id = ? ORDER BY r.id DESC LIMIT 100`, [sessionId]);
   const draws = await db.all('SELECT table_no, card_index FROM buddy_topic_draws WHERE session_id = ? ORDER BY table_no, id', [sessionId]);
   return {
-    session: sessionView(s),
+    session: sessionView(s, { inviteCode: true }),
     bookings: bookings.map((r) => bookingView(r, { staff: true })),
     reports: reports.map((r) => ({
       id: Number(r.id), reporterBookingId: Number(r.reporter_booking_id), reporterName: r.reporter_name,
@@ -437,6 +469,119 @@ export async function buddySessionDetail(db: Db, actor: Actor, sessionId: number
   };
 }
 
+// ---------- venue hours (guest-created tables) ----------
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const OPEN_HOUR = 17;
+/** Fri/Sat nights run to 3am, every other night to 2am. */
+const closeHourFor = (eveningWeekday: string): number => (eveningWeekday === 'Fri' || eveningWeekday === 'Sat' ? 3 : 2);
+
+function localParts(ms: number, timeZone: string): { weekday: string; minutes: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => parts.find((x) => x.type === type)?.value ?? '';
+  return {
+    weekday: get('weekday'),
+    minutes: Number(get('hour')) * 60 + Number(get('minute')) + Number(get('second')) / 60,
+  };
+}
+
+/**
+ * A guest-created table must sit inside venue hours: Sun-Thu 5pm-2am, Fri-Sat 5pm-3am, in the
+ * store timezone from Settings. A start after midnight belongs to the previous evening.
+ */
+export function validateVenueHours(startsAt: number, endsAt: number, timeZone: string): void {
+  if (endsAt <= startsAt) throw new DomainError('the table must end after it starts', 422);
+  const { weekday, minutes } = localParts(startsAt, timeZone);
+  let minutesToClose: number;
+  if (minutes >= OPEN_HOUR * 60) {
+    minutesToClose = (24 + closeHourFor(weekday)) * 60 - minutes;
+  } else {
+    const prev = WEEKDAYS[(WEEKDAYS.indexOf(weekday) + 6) % 7];
+    const close = closeHourFor(prev) * 60;
+    if (minutes >= close) {
+      throw new DomainError('Buddy Tables run 5pm-2am (Fri-Sat to 3am) — pick a start inside venue hours', 422);
+    }
+    minutesToClose = close - minutes;
+  }
+  if (endsAt - startsAt > minutesToClose * MINUTE_MS) {
+    throw new DomainError('the table must end by closing time (2am, Fri-Sat 3am)', 422);
+  }
+}
+
+/**
+ * A guest creates their own Buddy Table: one table of 2/4/6 at a date/time inside venue hours,
+ * host questionnaire = first seat. Price and first drink come from the admin settings — anything
+ * price-shaped in the request is ignored. Returns the invite code for the share link.
+ */
+export async function guestCreateBuddySession(db: Db, storeId: number, b: Record<string, unknown>) {
+  const q = parseQuestionnaire(b); // includes the 18+ confirmation
+  const title = textOf(b.title, 'title') || `${q.name.split(' ')[0]}'s Buddy Table`;
+  const startsAt = epochOf(b.startsAt, 'startsAt');
+  const endsAt = b.endsAt === undefined ? startsAt + 3 * 60 * MINUTE_MS : epochOf(b.endsAt, 'endsAt');
+  const tableSize = b.tableSize === undefined ? undefined : tableSizeOf(b.tableSize);
+  const approvalRequired = b.approvalRequired !== false;
+  return db.tx(async (t) => {
+    const settings = settingsView(await settingsRow(t, storeId), storeId);
+    if (!settings.enabled) throw new DomainError('drinking-buddy tables are not switched on for this store', 404);
+    if (!settings.allowUserCreate) throw new DomainError('guest-created tables are switched off at this venue', 403);
+    await assertNotBlocked(t, storeId, q.phone);
+    const now = Date.now();
+    if (startsAt < now - USER_CREATE_GRACE_MS) throw new DomainError('pick a start time in the future', 422);
+    if (startsAt > now + USER_CREATE_HORIZON_MS) throw new DomainError('tables can be created up to 60 days ahead', 422);
+    validateVenueHours(startsAt, endsAt, settings.timezone);
+    const active = await t.one(
+      `SELECT COUNT(*) AS n FROM buddy_sessions WHERE store_id = ? AND origin = 'guest' AND host_phone = ?
+         AND status = 'open' AND ends_at > ?`, [storeId, q.phone, now]);
+    if (Number(active.n) >= settings.userMaxActive) {
+      throw new DomainError(`you already host ${settings.userMaxActive} upcoming table(s) — cancel one first`, 429);
+    }
+    const recent = await t.one(
+      `SELECT COUNT(*) AS n FROM buddy_sessions WHERE store_id = ? AND origin = 'guest' AND host_phone = ?
+         AND created_at > ?`, [storeId, q.phone, now - 24 * 60 * MINUTE_MS]);
+    if (Number(recent.n) >= USER_CREATE_MAX_PER_DAY) {
+      throw new DomainError('too many tables created today — try again tomorrow', 429);
+    }
+    const inviteCode = randomBytes(6).toString('base64url');
+    const sessionId = await t.insert(
+      `INSERT INTO buddy_sessions (store_id, title, starts_at, ends_at, capacity_tables, table_size, seat_price_fen,
+         first_drink_included, status, origin, host_phone, host_name, invite_code, approval_required, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [storeId, title, startsAt, endsAt, 1, tableSize ?? settings.defaultTableSize, settings.seatPriceFen,
+        settings.firstDrinkIncluded, 'open', 'guest', q.phone, q.name, inviteCode, approvalRequired, now]);
+    const amountFen = settings.seatPriceFen;
+    const bookingId = await t.insert(
+      `INSERT INTO buddy_bookings (session_id, store_id, code, name, phone, age_range, gender, language, vibe,
+         drink_pref, table_pref, status, payment_status, amount_fen, paid_method, source, is_host, approval,
+         first_drink_included, assigned_table_no, seat_no, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [sessionId, storeId, randomBytes(9).toString('base64url'), q.name, q.phone, q.ageRange, q.gender,
+        q.language, q.vibe, q.drinkPref, q.tablePref, 'booked', amountFen === 0 ? 'free' : 'unpaid',
+        amountFen, amountFen === 0 ? 'free' : 'cash', 'guest', true, 'approved',
+        settings.firstDrinkIncluded, 1, 1, now]);
+    await audit(t, { storeId }, 'buddy.session.guest_create', 'buddy_session', sessionId,
+      { title, startsAt, tableSize: tableSize ?? settings.defaultTableSize, hostPhone: q.phone });
+    return {
+      session: sessionView(await t.one('SELECT * FROM buddy_sessions WHERE id = ?', [sessionId]), { inviteCode: true }),
+      booking: bookingView(await t.one('SELECT * FROM buddy_bookings WHERE id = ?', [bookingId])),
+      inviteCode,
+    };
+  });
+}
+
+/** What an invite link shows before joining: the table, never other guests' details. */
+export async function guestBuddyInvite(db: Db, storeId: number, inviteCode: string) {
+  if (!/^[A-Za-z0-9_-]{6,32}$/.test(inviteCode)) throw new DomainError('invite not found', 404);
+  const settings = settingsView(await settingsRow(db, storeId), storeId);
+  if (!settings.enabled) throw new DomainError('drinking-buddy tables are not switched on for this store', 404);
+  const s = await db.one(
+    `SELECT s.* ${SESSION_COUNTS} FROM buddy_sessions s WHERE s.store_id = ? AND s.invite_code = ? AND s.status = 'open'`,
+    [storeId, inviteCode]);
+  if (!s) throw new DomainError('invite not found', 404);
+  return { session: sessionView(s) };
+}
+
 // ---------- seat bookings ----------
 
 async function assertNotBlocked(t: Db, storeId: number, phone: string): Promise<void> {
@@ -444,7 +589,10 @@ async function assertNotBlocked(t: Db, storeId: number, phone: string): Promise<
   if (blocked) throw new DomainError('this guest is blocked from drinking-buddy tables at this venue', 403);
 }
 
-interface SeatSale { source: 'counter' | 'guest' | 'staff'; paidMethod?: string; paid?: boolean; createdBy?: number | null }
+interface SeatSale {
+  source: 'counter' | 'guest' | 'staff'; paidMethod?: string; paid?: boolean;
+  createdBy?: number | null; inviteCode?: string;
+}
 
 /** Shared seat creation for the counter, staff and guest routes. Caller checks the module is on. */
 async function bookSeat(db: Db, storeId: number, sessionId: number, q: Questionnaire, sale: SeatSale) {
@@ -454,6 +602,13 @@ async function bookSeat(db: Db, storeId: number, sessionId: number, q: Questionn
     const s = await t.one('SELECT * FROM buddy_sessions WHERE id = ? AND store_id = ? FOR UPDATE', [sessionId, storeId]);
     if (!s) throw new DomainError('session not found', 404);
     if (s.status !== 'open') throw new DomainError(`session is ${s.status}, seats are not on sale`, 409);
+    // Joining a guest's table: the invite link lets you straight in; without it (and with host
+    // approval on) the request waits for the host. Staff counter sales are always approved.
+    const invited = Boolean(s.invite_code) && sale.inviteCode === s.invite_code;
+    if (sale.inviteCode && s.origin === 'guest' && !invited) {
+      throw new DomainError('that invite code does not match this table', 403);
+    }
+    const pending = sale.source === 'guest' && s.origin === 'guest' && Boolean(s.approval_required) && !invited;
     await assertNotBlocked(t, storeId, q.phone);
     const dup = await t.one(
       `SELECT id FROM buddy_bookings WHERE session_id = ? AND phone = ? AND status IN ('booked','waitlist','checked_in')`,
@@ -461,17 +616,22 @@ async function bookSeat(db: Db, storeId: number, sessionId: number, q: Questionn
     if (dup) throw new DomainError('this phone already holds a seat in this session', 409);
     const taken = await t.one(
       `SELECT COUNT(*) AS n FROM buddy_bookings WHERE session_id = ? AND status IN ('booked','checked_in')`, [sessionId]);
-    const status = Number(taken.n) < Number(s.capacity_tables) * storedTableSize(s.table_size, 6) ? 'booked' : 'waitlist';
+    const status = pending ? 'waitlist'
+      : Number(taken.n) < Number(s.capacity_tables) * storedTableSize(s.table_size, 6) ? 'booked' : 'waitlist';
+    // A guest table is one table: approved joiners sit at it straight away, no matching run needed.
+    const seated = s.origin === 'guest' && status === 'booked';
     const amountFen = Number(s.seat_price_fen);
     const paidMethod = amountFen === 0 ? 'free' : oneOf(sale.paidMethod ?? 'cash', PAY_METHODS, 'paidMethod');
     const paymentStatus = amountFen === 0 ? 'free' : sale.paid ? 'paid' : 'unpaid';
     const code = randomBytes(9).toString('base64url');
     const id = await t.insert(
       `INSERT INTO buddy_bookings (session_id, store_id, code, name, phone, age_range, gender, language, vibe,
-         drink_pref, table_pref, status, payment_status, amount_fen, paid_method, source, first_drink_included,
-         created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         drink_pref, table_pref, status, payment_status, amount_fen, paid_method, source, approval,
+         first_drink_included, assigned_table_no, seat_no, created_by, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [sessionId, storeId, code, q.name, q.phone, q.ageRange, q.gender, q.language, q.vibe, q.drinkPref, q.tablePref,
-        status, paymentStatus, amountFen, paidMethod, sale.source, Boolean(s.first_drink_included),
+        status, paymentStatus, amountFen, paidMethod, sale.source, pending ? 'pending' : 'approved',
+        Boolean(s.first_drink_included), seated ? 1 : null, seated ? Number(taken.n) + 1 : null,
         sale.createdBy ?? null, Date.now()]);
     return bookingView(await t.one('SELECT * FROM buddy_bookings WHERE id = ?', [id]));
   });
@@ -498,17 +658,24 @@ export async function guestBookSeat(db: Db, storeId: number, b: Record<string, u
   if (!Number.isSafeInteger(sessionId)) throw new DomainError('sessionId must be an integer', 422);
   const q = parseQuestionnaire(b);
   // Guests pay at the venue in v1: a priced seat is booked unpaid, staff mark it paid at check-in.
-  return bookSeat(db, storeId, sessionId, q, { source: 'guest', paid: false });
+  return bookSeat(db, storeId, sessionId, q, {
+    source: 'guest', paid: false,
+    inviteCode: typeof b.inviteCode === 'string' ? b.inviteCode : undefined,
+  });
 }
 
 export async function guestBuddySessions(db: Db, storeId: number) {
   const settings = settingsView(await settingsRow(db, storeId), storeId);
-  if (!settings.enabled) return { enabled: false, sessions: [] };
+  if (!settings.enabled) return { enabled: false, allowUserCreate: false, sessions: [] };
   const rows = await db.all(
     `SELECT s.* ${SESSION_COUNTS} FROM buddy_sessions s
      WHERE s.store_id = ? AND s.status = 'open' AND s.ends_at >= ? ORDER BY s.starts_at LIMIT 50`,
     [storeId, Date.now()]);
-  return { enabled: true, sessions: rows.map(sessionView) };
+  return {
+    enabled: true, allowUserCreate: settings.allowUserCreate, defaultTableSize: settings.defaultTableSize,
+    seatPriceFen: settings.seatPriceFen, firstDrinkIncluded: settings.firstDrinkIncluded,
+    timezone: settings.timezone, sessions: rows.map((r) => sessionView(r)),
+  };
 }
 
 async function bookingByCode(db: Db, code: string) {
@@ -535,7 +702,108 @@ export async function guestBuddyBooking(db: Db, code: string) {
       [r.session_id, r.assigned_table_no]);
     topicCards = draws.map((d) => TOPIC_CARDS[Number(d.card_index) % TOPIC_CARDS.length]);
   }
-  return { booking: bookingView(r), session: sessionView(s), tableMates, topicCards };
+  const isHost = Boolean(r.is_host);
+  let pendingRequests: Array<Record<string, unknown>> = [];
+  let members: Array<{ id: number; name: string; status: string; isHost: boolean }> = [];
+  if (s.origin === 'guest') {
+    const rows = await db.all(
+      `SELECT id, name, status, is_host FROM buddy_bookings WHERE session_id = ?
+         AND status IN ('booked','checked_in') ORDER BY seat_no NULLS LAST, id`, [r.session_id]);
+    members = rows.map((m) => ({
+      id: Number(m.id), name: String(m.name).split(' ')[0], status: m.status, isHost: Boolean(m.is_host),
+    }));
+  }
+  if (isHost) {
+    const rows = await db.all(
+      `SELECT id, name, age_range, gender, language, vibe, drink_pref, table_pref, created_at
+       FROM buddy_bookings WHERE session_id = ? AND approval = 'pending' ORDER BY id`, [r.session_id]);
+    pendingRequests = rows.map((x) => ({
+      id: Number(x.id), name: x.name, ageRange: x.age_range, gender: x.gender, language: x.language,
+      vibe: x.vibe, drinkPref: x.drink_pref, tablePref: x.table_pref, createdAt: Number(x.created_at),
+    }));
+  }
+  return {
+    booking: bookingView(r),
+    session: sessionView(s, { inviteCode: isHost }),
+    tableMates, topicCards, members, pendingRequests,
+  };
+}
+
+/** The host approves or rejects a join request on their own table (host booking code is the key). */
+export async function hostDecideBuddyRequest(db: Db, code: string, b: Record<string, unknown>, approve: boolean) {
+  const bookingId = Number(b.bookingId);
+  if (!Number.isSafeInteger(bookingId)) throw new DomainError('bookingId must be an integer', 422);
+  return db.tx(async (t) => {
+    const host = await t.one('SELECT * FROM buddy_bookings WHERE code = ? FOR UPDATE', [code]);
+    if (!host || !host.is_host) throw new DomainError('only the table host can decide join requests', 403);
+    const s = await t.one('SELECT * FROM buddy_sessions WHERE id = ? FOR UPDATE', [host.session_id]);
+    if (s.status !== 'open') throw new DomainError(`session is ${s.status}`, 409);
+    const r = await t.one(
+      `SELECT * FROM buddy_bookings WHERE id = ? AND session_id = ? AND approval = 'pending' FOR UPDATE`,
+      [bookingId, host.session_id]);
+    if (!r) throw new DomainError('join request not found', 404);
+    if (!approve) {
+      await t.run(
+        `UPDATE buddy_bookings SET status = 'cancelled', approval = 'rejected', cancelled_at = ? WHERE id = ?`,
+        [Date.now(), bookingId]);
+      return { bookingId, approval: 'rejected', status: 'cancelled' };
+    }
+    const taken = await t.one(
+      `SELECT COUNT(*) AS n FROM buddy_bookings WHERE session_id = ? AND status IN ('booked','checked_in')`,
+      [host.session_id]);
+    const seated = Number(taken.n) < storedTableSize(s.table_size, 6);
+    await t.run(
+      `UPDATE buddy_bookings SET approval = 'approved', status = ?, assigned_table_no = ?, seat_no = ? WHERE id = ?`,
+      [seated ? 'booked' : 'waitlist', seated ? 1 : null, seated ? Number(taken.n) + 1 : null, bookingId]);
+    return { bookingId, approval: 'approved', status: seated ? 'booked' : 'waitlist' };
+  });
+}
+
+/** Cancel a whole session and every live seat on it (host cancelling their table, admin removal). */
+async function cancelWholeSession(t: Db, s: any): Promise<{ cancelledSeats: number }> {
+  const now = Date.now();
+  const settings = settingsView(await settingsRow(t, Number(s.store_id)), Number(s.store_id));
+  const inTime = now <= Number(s.starts_at) - settings.cancelCutoffMinutes * MINUTE_MS;
+  await t.run(`UPDATE buddy_sessions SET status = 'cancelled' WHERE id = ?`, [s.id]);
+  const rows = await t.all(
+    `SELECT * FROM buddy_bookings WHERE session_id = ? AND status IN ('booked','waitlist','checked_in') FOR UPDATE`,
+    [s.id]);
+  for (const r of rows) {
+    const paymentStatus = r.payment_status === 'paid' && inTime ? 'refund_pending' : r.payment_status;
+    await t.run(
+      `UPDATE buddy_bookings SET status = 'cancelled', payment_status = ?, cancelled_at = ?,
+         approval = CASE WHEN approval = 'pending' THEN 'rejected' ELSE approval END,
+         assigned_table_no = NULL, seat_no = NULL WHERE id = ?`,
+      [paymentStatus, now, r.id]);
+  }
+  return { cancelledSeats: rows.length };
+}
+
+/** Host cancels their own guest-created table; every seat on it is cancelled with it. */
+export async function hostCancelBuddySession(db: Db, code: string) {
+  return db.tx(async (t) => {
+    const host = await t.one('SELECT * FROM buddy_bookings WHERE code = ? FOR UPDATE', [code]);
+    if (!host || !host.is_host) throw new DomainError('only the table host can cancel this table', 403);
+    const s = await t.one('SELECT * FROM buddy_sessions WHERE id = ? FOR UPDATE', [host.session_id]);
+    if (s.status === 'cancelled') throw new DomainError('this table is already cancelled', 409);
+    const out = await cancelWholeSession(t, s);
+    await audit(t, { storeId: Number(s.store_id) }, 'buddy.session.host_cancel', 'buddy_session', Number(s.id), out);
+    return { status: 'cancelled', sessionCancelled: true, ...out };
+  });
+}
+
+/** Admin moderation: remove a session (guest-created or staff) and cancel every seat on it. */
+export async function adminRemoveBuddySession(db: Db, actor: Actor, sessionId: number) {
+  require_(actor, 'admin.write');
+  return db.tx(async (t) => {
+    const s = await t.one('SELECT * FROM buddy_sessions WHERE id = ? AND store_id = ? FOR UPDATE', [sessionId, actor.storeId]);
+    if (!s) throw new DomainError('session not found', 404);
+    if (s.status === 'cancelled') throw new DomainError('session is already cancelled', 409);
+    const out = await cancelWholeSession(t, s);
+    await audit(t, whoOf(actor), 'buddy.session.remove', 'buddy_session', sessionId,
+      { origin: s.origin, hostName: s.host_name, ...out });
+    return { status: 'cancelled', ...out };
+  });
 }
 
 // ---------- matching run ----------
@@ -597,8 +865,13 @@ async function promoteWaitlist(t: Db, sessionId: number): Promise<void> {
     `SELECT COUNT(*) AS n FROM buddy_bookings WHERE session_id = ? AND status IN ('booked','checked_in')`, [sessionId]);
   if (Number(taken.n) >= Number(s.capacity_tables) * storedTableSize(s.table_size, 6)) return;
   const next = await t.one(
-    `SELECT id FROM buddy_bookings WHERE session_id = ? AND status = 'waitlist' ORDER BY id LIMIT 1 FOR UPDATE`, [sessionId]);
-  if (next) await t.run(`UPDATE buddy_bookings SET status = 'booked' WHERE id = ?`, [next.id]);
+    `SELECT id FROM buddy_bookings WHERE session_id = ? AND status = 'waitlist' AND approval = 'approved' ORDER BY id LIMIT 1 FOR UPDATE`, [sessionId]);
+  if (next) {
+    const guestTable = (await t.one('SELECT origin FROM buddy_sessions WHERE id = ?', [sessionId]))?.origin === 'guest';
+    await t.run(
+      `UPDATE buddy_bookings SET status = 'booked', assigned_table_no = ?, seat_no = ? WHERE id = ?`,
+      [guestTable ? 1 : null, guestTable ? Number(taken.n) + 1 : null, next.id]);
+  }
 }
 
 async function cancelSeat(t: Db, r: any, now = Date.now()): Promise<{ status: string; paymentStatus: string }> {
@@ -627,8 +900,10 @@ export async function cancelBuddyBooking(db: Db, actor: Actor, bookingId: number
 }
 
 export async function guestCancelBuddyBooking(db: Db, code: string) {
+  const found = await bookingByCode(db, code);
+  // The host cancelling their seat cancels their whole guest-created table.
+  if (found.is_host) return hostCancelBuddySession(db, code);
   return db.tx(async (t) => {
-    const found = await bookingByCode(t, code);
     const r = await t.one('SELECT * FROM buddy_bookings WHERE id = ? FOR UPDATE', [found.id]);
     return cancelSeat(t, r);
   });

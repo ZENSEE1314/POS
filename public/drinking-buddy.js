@@ -57,6 +57,11 @@ addStrings({
     'buddy.ps.unpaid': 'Unpaid', 'buddy.ps.paid': 'Paid', 'buddy.ps.refund_pending': 'Refund pending',
     'buddy.ps.refunded': 'Refunded', 'buddy.ps.free': 'Free',
     'buddy.unassigned': 'Unseated', 'buddy.score': 'match {n}', 'buddy.drinkDone': 'drink ✓', 'buddy.drinkPending': 'drink due',
+    'buddy.allowUserCreate': 'Guests can create their own table', 'buddy.userMaxActive': 'Max upcoming tables per guest host',
+    'buddy.timezone': 'Venue timezone (guest tables must be 5pm-2am, Fri-Sat 3am)',
+    'buddy.guestTable': 'Guest-created', 'buddy.hostedBy': 'host {name}', 'buddy.pendingN': '{n} join request(s)',
+    'buddy.remove': 'Remove table', 'buddy.removeAsk': 'Remove "{title}" and cancel every seat on it?',
+    'buddy.host': 'Host', 'buddy.pending': 'Waiting for host',
   },
   zh: {
     'nav.buddy': '拼桌酒友',
@@ -99,6 +104,11 @@ addStrings({
     'buddy.ps.unpaid': '未付款', 'buddy.ps.paid': '已付款', 'buddy.ps.refund_pending': '待退款',
     'buddy.ps.refunded': '已退款', 'buddy.ps.free': '免费',
     'buddy.unassigned': '未入座', 'buddy.score': '匹配 {n}', 'buddy.drinkDone': '酒已领 ✓', 'buddy.drinkPending': '待领酒',
+    'buddy.allowUserCreate': '允许客人自己开桌', 'buddy.userMaxActive': '每位客人最多同时开桌数',
+    'buddy.timezone': '门店时区（客人开桌须在 17:00-02:00，周五周六到 03:00）',
+    'buddy.guestTable': '客人开桌', 'buddy.hostedBy': '桌主 {name}', 'buddy.pendingN': '{n} 个加入申请',
+    'buddy.remove': '移除桌子', 'buddy.removeAsk': '移除「{title}」并取消桌上所有座位？',
+    'buddy.host': '桌主', 'buddy.pending': '等待桌主确认',
   },
 });
 
@@ -114,6 +124,9 @@ export function mountBuddy(root) {
   function sessionRow(s) {
     return html`<div class="panel">
       <div class="row"><strong>${s.title}</strong> ${badge(tOr(`buddy.st.${s.status}`, s.status), STATUS_TONE[s.status] ?? 'neutral')}
+        ${s.origin === 'guest' && badge(t('buddy.guestTable'), 'warning')}
+        ${s.origin === 'guest' && s.hostName && html`<span class="muted">${t('buddy.hostedBy', { name: s.hostName })}</span>`}
+        ${s.pendingSeats > 0 && html`<span class="muted">${t('buddy.pendingN', { n: s.pendingSeats })}</span>`}
         <span class="muted">${fmtDateTime(s.startsAt)} – ${fmtDateTime(s.endsAt)}</span>
         <span>${t('buddy.perTable', { n: s.tableSize ?? 4 })}</span>
         <span>${t('buddy.seats', { booked: s.bookedSeats ?? 0, capacity: s.capacitySeats })}</span>
@@ -124,6 +137,7 @@ export function mountBuddy(root) {
         ${s.status === 'open' && btn('sell', s.id, t('buddy.sell'))}
         ${isAdmin() && btn('match', s.id, t('buddy.match'))}
         ${isAdmin() && btn('editSession', s.id, t('buddy.editSession'))}
+        ${isAdmin() && s.status !== 'cancelled' && btn('removeSession', s.id, t('buddy.remove'))}
       </div>
       ${state.sessionId === s.id && state.detail ? detailHtml() : ''}
     </div>`;
@@ -144,7 +158,7 @@ export function mountBuddy(root) {
   function detailHtml() {
     const { bookings, reports, topicDraws } = state.detail;
     const cols = [
-      { label: t('buddy.guest'), cell: (b) => html`<strong>${b.name}</strong><br><span class="muted">${b.phone}</span>` },
+      { label: t('buddy.guest'), cell: (b) => html`<strong>${b.name}</strong>${b.isHost ? ` · ${t('buddy.host')}` : ''}<br><span class="muted">${b.phone}</span>` },
       {
         label: t('buddy.profile'),
         cell: (b) => `${b.ageRange} · ${tOr(`buddy.gender.${b.gender}`, b.gender)} · ${tOr(`buddy.lang.${b.language}`, b.language)} · ${tOr(`buddy.vibe.${b.vibe}`, b.vibe)} · ${tOr(`buddy.drink.${b.drinkPref}`, b.drinkPref)} · ${tOr(`buddy.pref.${b.tablePref}`, b.tablePref)}`,
@@ -157,7 +171,7 @@ export function mountBuddy(root) {
       },
       {
         label: t('buddy.status'),
-        cell: (b) => html`${badge(tOr(`buddy.st.${b.status}`, b.status), STATUS_TONE[b.status] ?? 'neutral')}
+        cell: (b) => html`${badge(b.approval === 'pending' ? t('buddy.pending') : tOr(`buddy.st.${b.status}`, b.status), b.approval === 'pending' ? 'warning' : STATUS_TONE[b.status] ?? 'neutral')}
           ${b.firstDrinkIncluded && html`<br><span class="muted">${b.firstDrinkRedeemedAt ? t('buddy.drinkDone') : t('buddy.drinkPending')}</span>`}`,
       },
       { label: t('buddy.payment'), cell: (b) => `${tOr(`buddy.ps.${b.paymentStatus}`, b.paymentStatus)} · ${fmtMoney(b.amountFen)}` },
@@ -210,6 +224,10 @@ export function mountBuddy(root) {
       { name: 'seatPriceFen', label: t('buddy.seatPrice'), type: 'money', value: toYuanInput(state.settings.seatPriceFen) },
       { name: 'firstDrinkIncluded', label: t('buddy.firstDrink'), type: 'checkbox', value: state.settings.firstDrinkIncluded },
       { name: 'cancelCutoffMinutes', label: t('buddy.cutoff'), type: 'int', min: 0, value: state.settings.cancelCutoffMinutes },
+      { name: 'allowUserCreate', label: t('buddy.allowUserCreate'), type: 'checkbox', value: state.settings.allowUserCreate !== false },
+      { name: 'userMaxActive', label: t('buddy.userMaxActive'), type: 'int', min: 1, max: 10, value: state.settings.userMaxActive ?? 2 },
+      { name: 'timezone', label: t('buddy.timezone'), type: 'select', value: state.settings.timezone ?? 'Asia/Jakarta',
+        options: ['Asia/Jakarta', 'Asia/Shanghai', 'Asia/Kuala_Lumpur', 'Asia/Singapore'].map((v) => ({ value: v, label: v })) },
     ],
     onSubmit: async (v) => {
       await patch('/api/buddy/settings', { ...v, defaultTableSize: Number(v.defaultTableSize), seatPriceFen: v.seatPriceFen ?? 0 });
@@ -304,6 +322,12 @@ export function mountBuddy(root) {
         const b = findBooking(el);
         if (!await confirmDialog({ title: t('buddy.cancel'), message: t('buddy.cancelAsk', { name: b.name }), danger: true, submit: 'buddy.cancel' })) return;
         await post(`/api/buddy/bookings/${b.id}/cancel`);
+        await load();
+      },
+      removeSession: async (el) => {
+        const s = findSession(el);
+        if (!await confirmDialog({ title: t('buddy.remove'), message: t('buddy.removeAsk', { title: s.title }), danger: true, submit: 'buddy.remove' })) return;
+        await post(`/api/buddy/sessions/${s.id}/remove`);
         await load();
       },
       block: async (el) => {

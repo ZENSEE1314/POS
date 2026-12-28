@@ -6,7 +6,7 @@ import { openDb } from '../src/db.ts';
 import type { Db } from '../src/db.ts';
 import { createApp } from '../src/app.ts';
 import { seed } from '../src/seed.ts';
-import { compatibility, hardIncompatible, matchTables, DEFAULT_TABLE_SIZE, TABLE_SIZES } from '../src/drinking-buddy.ts';
+import { compatibility, hardIncompatible, matchTables, validateVenueHours, DEFAULT_TABLE_SIZE, TABLE_SIZES } from '../src/drinking-buddy.ts';
 import type { BuddyProfile } from '../src/drinking-buddy.ts';
 
 const profile = (id: number, over: Partial<BuddyProfile> = {}): BuddyProfile => ({
@@ -360,4 +360,164 @@ test('migration 27 defaults: settings 4, pre-existing sessions stay 6', async ()
   const legacy = await call('GET', `/api/buddy/sessions/${legacyId}`, undefined, tokens.host);
   assert.equal(legacy.json.session.tableSize, 6);
   assert.equal(legacy.json.session.capacitySeats, 6);
+});
+
+// ---------- guest-created tables ----------
+
+/** Next date (Jakarta, UTC+7, no DST) at 19:00 local, at least `daysAhead` days out. */
+const jakartaEvening = (daysAhead: number) => {
+  const d = new Date(Date.now() + daysAhead * 24 * 3_600_000);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 12, 0, 0); // 19:00 Jakarta
+};
+
+test('venue hours: 5pm-2am, Fri-Sat to 3am, after midnight belongs to the evening before', () => {
+  const jakarta = (iso: string) => Date.parse(`${iso}+07:00`);
+  // Mon 2026-12-28 19:00-22:00 is fine; 16:00 start and a 02:30 end are not.
+  validateVenueHours(jakarta('2026-12-28T19:00:00'), jakarta('2026-12-28T22:00:00'), 'Asia/Jakarta');
+  assert.throws(() => validateVenueHours(jakarta('2026-12-28T16:00:00'), jakarta('2026-12-28T19:00:00'), 'Asia/Jakarta'), /venue hours/);
+  assert.throws(() => validateVenueHours(jakarta('2026-12-28T23:00:00'), jakarta('2026-12-29T02:30:00'), 'Asia/Jakarta'), /closing time/);
+  // Fri 2027-01-01 night runs to 03:00; Sat 01:30 start is still Friday night.
+  validateVenueHours(jakarta('2027-01-01T23:00:00'), jakarta('2027-01-02T03:00:00'), 'Asia/Jakarta');
+  validateVenueHours(jakarta('2027-01-02T01:30:00'), jakarta('2027-01-02T03:00:00'), 'Asia/Jakarta');
+  // Sun night closes 02:00, so Mon 02:30 is out; Tue 01:30 (Mon night) is in.
+  assert.throws(() => validateVenueHours(jakarta('2027-01-04T02:30:00'), jakarta('2027-01-04T03:00:00'), 'Asia/Jakarta'), /venue hours/);
+  validateVenueHours(jakarta('2026-12-29T01:30:00'), jakarta('2026-12-29T02:00:00'), 'Asia/Jakarta');
+});
+
+let userSessionId: number;
+let hostCode = '';
+let inviteCode = '';
+
+test('guest creates their own table: host first seat, admin price, invite code', async () => {
+  await call('PATCH', '/api/buddy/settings', { seatPriceFen: 0, allowUserCreate: true, userMaxActive: 2 }, tokens.manager);
+  const startsAt = jakartaEvening(2);
+  // Validation: bad size, under-18, daytime start, past start.
+  assert.equal((await call('POST', '/api/guest/buddy/doloruu/FLAG/create',
+    { startsAt, tableSize: 5, ...questionnaire(50) })).status, 422);
+  assert.equal((await call('POST', '/api/guest/buddy/doloruu/FLAG/create',
+    { startsAt, tableSize: 4, ...questionnaire(50, { confirmAdult: false }) })).status, 422);
+  assert.equal((await call('POST', '/api/guest/buddy/doloruu/FLAG/create',
+    { startsAt: startsAt - 9 * 3_600_000, tableSize: 4, ...questionnaire(50) })).status, 422); // 10:00 Jakarta
+  assert.equal((await call('POST', '/api/guest/buddy/doloruu/FLAG/create',
+    { startsAt: Date.now() - 24 * 3_600_000, tableSize: 4, ...questionnaire(50) })).status, 422);
+
+  const created = await call('POST', '/api/guest/buddy/doloruu/FLAG/create', {
+    title: 'Zen table', startsAt, tableSize: 4, seatPriceFen: 999999, ...questionnaire(50, { name: 'Host Fifty' }),
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  userSessionId = created.json.session.id;
+  hostCode = created.json.booking.code;
+  inviteCode = created.json.inviteCode;
+  assert.ok(inviteCode);
+  assert.equal(created.json.session.origin, 'guest');
+  assert.equal(created.json.session.capacityTables, 1);
+  assert.equal(created.json.session.capacitySeats, 4);
+  assert.equal(created.json.session.seatPriceFen, 0); // user price ignored, admin price wins
+  assert.equal(created.json.booking.isHost, true);
+  assert.equal(created.json.booking.status, 'booked');
+  assert.equal(created.json.booking.assignedTableNo, 1);
+  assert.equal(created.json.booking.seatNo, 1);
+
+  // Guest list shows the table but never the invite code; the invite link resolves it.
+  const listing = await call('GET', '/api/guest/buddy/doloruu/FLAG');
+  const listed = listing.json.sessions.find((x: any) => x.id === userSessionId);
+  assert.ok(listed);
+  assert.equal(listed.origin, 'guest');
+  assert.equal(listed.inviteCode, undefined);
+  assert.equal(listing.json.allowUserCreate, true);
+  const invite = await call('GET', `/api/guest/buddy/doloruu/FLAG/invite/${inviteCode}`);
+  assert.equal(invite.json.session.id, userSessionId);
+  assert.equal((await call('GET', '/api/guest/buddy/doloruu/FLAG/invite/nope1234')).status, 404);
+});
+
+test('join requests wait for the host; invite joins straight in; host rejects', async () => {
+  // Public join -> pending, not seated.
+  const ask = await call('POST', '/api/guest/buddy/doloruu/FLAG/book',
+    { sessionId: userSessionId, ...questionnaire(51) });
+  assert.equal(ask.status, 200, JSON.stringify(ask.json));
+  assert.equal(ask.json.approval, 'pending');
+  assert.equal(ask.json.status, 'waitlist');
+  assert.equal(ask.json.assignedTableNo, null);
+
+  // Only the host sees and decides requests.
+  const hostView = await call('GET', `/api/guest/buddy-booking/${hostCode}`);
+  assert.equal(hostView.json.session.inviteCode, inviteCode);
+  assert.deepEqual(hostView.json.pendingRequests.map((r: any) => r.id), [ask.json.id]);
+  assert.ok(!JSON.stringify(hostView.json.pendingRequests).includes('138000001'));
+  assert.equal((await call('POST', `/api/guest/buddy-booking/${ask.json.code}/approve`,
+    { bookingId: ask.json.id })).status, 403);
+
+  const approved = await call('POST', `/api/guest/buddy-booking/${hostCode}/approve`, { bookingId: ask.json.id });
+  assert.deepEqual(approved.json, { bookingId: ask.json.id, approval: 'approved', status: 'booked' });
+  const askView = await call('GET', `/api/guest/buddy-booking/${ask.json.code}`);
+  assert.equal(askView.json.booking.assignedTableNo, 1);
+  assert.equal(askView.json.booking.seatNo, 2);
+  assert.equal(askView.json.members.length, 2);
+
+  // Invite link join: straight in, seat 3. Wrong invite code is refused.
+  assert.equal((await call('POST', '/api/guest/buddy/doloruu/FLAG/book',
+    { sessionId: userSessionId, inviteCode: 'wrongcode', ...questionnaire(52) })).status, 403);
+  const invited = await call('POST', '/api/guest/buddy/doloruu/FLAG/book',
+    { sessionId: userSessionId, inviteCode, ...questionnaire(52) });
+  assert.equal(invited.json.approval, 'approved');
+  assert.equal(invited.json.status, 'booked');
+  assert.equal(invited.json.seatNo, 3);
+
+  // Reject: cancelled, and the same phone may ask again.
+  const ask2 = await call('POST', '/api/guest/buddy/doloruu/FLAG/book',
+    { sessionId: userSessionId, ...questionnaire(53) });
+  const rejected = await call('POST', `/api/guest/buddy-booking/${hostCode}/reject`, { bookingId: ask2.json.id });
+  assert.equal(rejected.json.approval, 'rejected');
+  const ask3 = await call('POST', '/api/guest/buddy/doloruu/FLAG/book',
+    { sessionId: userSessionId, ...questionnaire(53) });
+  assert.equal(ask3.status, 200);
+  await call('POST', `/api/guest/buddy-booking/${hostCode}/reject`, { bookingId: ask3.json.id });
+});
+
+test('spam limits and the admin switch stop guest creation', async () => {
+  await call('PATCH', '/api/buddy/settings', { userMaxActive: 1 }, tokens.manager);
+  const second = await call('POST', '/api/guest/buddy/doloruu/FLAG/create',
+    { startsAt: jakartaEvening(3), tableSize: 2, ...questionnaire(50) });
+  assert.equal(second.status, 429); // host already has one active table
+  await call('PATCH', '/api/buddy/settings', { userMaxActive: 2, allowUserCreate: false }, tokens.manager);
+  const off = await call('POST', '/api/guest/buddy/doloruu/FLAG/create',
+    { startsAt: jakartaEvening(3), tableSize: 2, ...questionnaire(60) });
+  assert.equal(off.status, 403);
+  await call('PATCH', '/api/buddy/settings', { allowUserCreate: true }, tokens.manager);
+});
+
+test('host cancels their own table; every seat goes with it', async () => {
+  const cancelled = await call('POST', `/api/guest/buddy-booking/${hostCode}/cancel-session`, {});
+  assert.equal(cancelled.json.status, 'cancelled');
+  assert.equal(cancelled.json.cancelledSeats, 3);
+  const listing = await call('GET', '/api/guest/buddy/doloruu/FLAG');
+  assert.ok(!listing.json.sessions.some((x: any) => x.id === userSessionId));
+  const detail = await call('GET', `/api/buddy/sessions/${userSessionId}`, undefined, tokens.host);
+  assert.equal(detail.json.session.status, 'cancelled');
+  assert.ok(detail.json.bookings.every((b: any) => b.status === 'cancelled'));
+});
+
+test('admin moderation lists guest tables and removes one', async () => {
+  const created = await call('POST', '/api/guest/buddy/doloruu/FLAG/create', {
+    startsAt: jakartaEvening(4), tableSize: 2, ...questionnaire(61, { name: 'Host Sixtyone' }),
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.json));
+  const id = created.json.session.id;
+  const ask = await call('POST', '/api/guest/buddy/doloruu/FLAG/book',
+    { sessionId: id, ...questionnaire(62) });
+  assert.equal(ask.json.approval, 'pending');
+
+  const sessions = await call('GET', '/api/buddy/sessions', undefined, tokens.host);
+  const listed = sessions.json.find((x: any) => x.id === id);
+  assert.equal(listed.origin, 'guest');
+  assert.equal(listed.hostName, 'Host Sixtyone');
+  assert.equal(listed.pendingSeats, 1);
+
+  assert.equal((await call('POST', `/api/buddy/sessions/${id}/remove`, {}, tokens.cashier)).status, 403);
+  const removed = await call('POST', `/api/buddy/sessions/${id}/remove`, {}, tokens.manager);
+  assert.equal(removed.json.status, 'cancelled');
+  assert.equal(removed.json.cancelledSeats, 2); // host + pending request
+  const detail = await call('GET', `/api/buddy/sessions/${id}`, undefined, tokens.host);
+  assert.equal(detail.json.session.status, 'cancelled');
+  assert.ok(detail.json.bookings.every((b: any) => b.status === 'cancelled'));
 });
