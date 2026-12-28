@@ -6,6 +6,7 @@
 //   /g/<company>/rewards|spin|events|games|pets|support   venue-wide extras
 //   /g/<company>/earn                distributor (分销) page; ?dist=CODE on any venue address joins that distributor's team
 //   /g/<company>/queue (or /g/<company>#queue, the staff QR) take a queue number and watch it
+//   /g/<company>/buddy               Buddy Tables: join a table or create your own (?store=&invite= for invite links)
 //   /g/<company>/<store>             the dashboard with that location chosen
 //   /g/<company>/<store>/menu        browse the menu
 //   /g/<company>/<store>/book        book a table
@@ -21,6 +22,7 @@ import { mountShopOrder } from './shop.js';
 import { mountActivity, mountBottles, mountDashboard, mountHistory, mountMe, mountSongs, mountWallet, pickedStore, rememberStore } from './dashboard.js';
 import { applyTheme } from './themes.js';
 import { mountQueue } from './queue.js';
+import { mountBuddy } from './buddy.js';
 import { captureDistributor, joinPendingDistributor, mountDistribution } from './distribution.js';
 import { icon } from './icons.js';
 
@@ -42,6 +44,7 @@ const EXTRAS = {
   pets: (root, ctx) => mountPets(root, ctx),
   support: (root, ctx) => mountSupport(root, ctx),
   queue: (root, ctx) => mountQueue(root, ctx),
+  buddy: (root, ctx) => mountBuddy(root, ctx),
   earn: (root, ctx) => mountDistribution(root, ctx),
 };
 const QUEUE_HASH = '#queue';

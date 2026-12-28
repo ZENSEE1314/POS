@@ -778,6 +778,30 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
          CHECK (table_size IN (2,4,6))`,
     ],
   },
+  {
+    // Guests can create their own Buddy Table (one table, host takes the first seat, others
+    // join by invite link or ask and the host approves). Existing rows are staff sessions with
+    // approved bookings, so every new column defaults to the old behaviour. The seat price
+    // stays the admin setting; a guest host never sets a price.
+    id: 28,
+    statements: [
+      `ALTER TABLE buddy_settings ADD COLUMN IF NOT EXISTS allow_user_create BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE buddy_settings ADD COLUMN IF NOT EXISTS user_max_active INT NOT NULL DEFAULT 2
+         CHECK (user_max_active BETWEEN 1 AND 10)`,
+      `ALTER TABLE buddy_settings ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'Asia/Jakarta'`,
+      `ALTER TABLE buddy_sessions ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'staff'
+         CHECK (origin IN ('staff','guest'))`,
+      'ALTER TABLE buddy_sessions ADD COLUMN IF NOT EXISTS host_phone TEXT',
+      'ALTER TABLE buddy_sessions ADD COLUMN IF NOT EXISTS host_name TEXT',
+      'ALTER TABLE buddy_sessions ADD COLUMN IF NOT EXISTS invite_code TEXT',
+      `ALTER TABLE buddy_sessions ADD COLUMN IF NOT EXISTS approval_required BOOLEAN NOT NULL DEFAULT FALSE`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS buddy_sessions_invite ON buddy_sessions (invite_code) WHERE invite_code IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS buddy_sessions_host ON buddy_sessions (store_id, host_phone, status)',
+      `ALTER TABLE buddy_bookings ADD COLUMN IF NOT EXISTS is_host BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE buddy_bookings ADD COLUMN IF NOT EXISTS approval TEXT NOT NULL DEFAULT 'approved'
+         CHECK (approval IN ('approved','pending','rejected'))`,
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {

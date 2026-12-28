@@ -23,10 +23,27 @@ any bar company can switch it on per store.
    (chill / party / singing), drink preference, mixed or all-women table, and the
    guest's 18+ confirmation — plus payment method. The guest gets a **booking code**.
    When the session is full, further seats go on the **waitlist**.
-4. **Guests can also book themselves:** `GET /api/guest/buddy/:company/:store` lists open
+4. **Guests can also book themselves:** in the customer app (**Buddy Tables** tile, or
+   `/g/<company>/buddy`) or by API — `GET /api/guest/buddy/:company/:store` lists open
    sessions, `POST .../book` takes the same questionnaire and returns the booking code.
    Priced guest seats are booked **unpaid** and paid at the door (staff tick paid at
    check-in); free seats need no payment.
+4b. **Guests can create their own table** (Settings → *Guests can create their own table*,
+   on by default once Buddy Tables are on): customer app → **Create my table** → date/time,
+   table size **2, 4 or 6**, optional title, approve-who-joins on/off, and the host
+   questionnaire (18+ confirmation included) — the host is the first seat. One table per
+   creation; the **seat price is always the admin setting** (a guest host never sets a
+   price). The start/end must sit inside **venue hours, Sun-Thu 5pm-2am and Fri-Sat
+   5pm-3am** in the Settings timezone (default Asia/Jakarta), up to 60 days ahead. The
+   host gets an **invite link** (`/g/<company>/buddy?store=…&invite=…`): friends opening
+   it join straight in; anyone joining from the list without the link waits as a
+   **join request** for the host to **Approve/Reject** on their My-table card (when
+   approve-who-joins is on). The host can **cancel the whole table**; cancelling the
+   host seat does the same. Spam guards: max upcoming tables per host phone (Settings,
+   default 2), 5 creations a day per phone, 10 an hour per IP, venue-blocked phones
+   cannot host. Staff see guest tables in the Buddy Tables tab marked **Guest-created**
+   with the host name and pending-request count, and an admin can **Remove table**
+   (cancels the table and every seat; paid seats cancelled in time go refund-pending).
 5. **Match tables** (admin): guests are seated at the session's table size (see Matching).
    Run it again any time before the session; assignments are rebuilt from booked/checked-in
    guests. Tick "seat leftovers as a smaller table" to seat a remainder (4–5 of a 6-table,
@@ -63,7 +80,10 @@ Deterministic greedy matching (`matchTables` in `src/drinking-buddy.ts`, unit-te
 - `booking.create` (host/cashier/manager/owner): view sessions/guests, counter seat sale,
   check-in, cancel, no-show, first-drink, topic-card draw.
 - `admin.write` (manager/owner): settings and price, create/edit sessions, run matching,
-  refunds, venue block/unblock, resolve reports.
+  refunds, venue block/unblock, resolve reports, remove any session (moderation).
+- Guests: create/join tables with the questionnaire + 18+ confirmation; the host's booking
+  code approves/rejects join requests and cancels their table. Invite codes are shown only
+  to the host (and staff), never in the guest session list.
 - The tab and API exist only while the company has the **drinkingBuddy** module on
   (bar preset includes it; owner switches modules in Business settings).
 
@@ -73,10 +93,15 @@ Migration 26 adds `buddy_settings`, `buddy_sessions`, `buddy_bookings`, `buddy_r
 `buddy_guest_blocks`, `buddy_blocks`, `buddy_topic_draws`. Migration 27 adds the table
 size: `buddy_settings.default_table_size` (default 4) and `buddy_sessions.table_size`
 (existing sessions keep 6, the size they were sold as; new sessions snapshot the setting
-or an explicit 2/4/6). Money is integer fen.
+or an explicit 2/4/6). Migration 28 adds guest-created tables, all defaulting to the old
+behaviour: `buddy_settings.allow_user_create` (default on), `user_max_active` (2),
+`timezone` (Asia/Jakarta); `buddy_sessions.origin` (`staff`/`guest`), `host_phone`,
+`host_name`, `invite_code`, `approval_required`; `buddy_bookings.is_host` and `approval`
+(`approved`/`pending`/`rejected` — pending requests sit in `waitlist` status so they never
+hold a seat or auto-promote). Money is integer fen.
 One active seat per phone per session is enforced by a partial unique index.
 
 ## Not in v1
 
-Online payment for guest seats (pay at the door), guest-app screen (API only — the staff
-tab is the UI), SMS/WhatsApp reminders, and automatic matching on a timer (admin runs it).
+Online payment for guest seats (pay at the door), SMS/WhatsApp reminders, and automatic
+matching on a timer (admin runs it).
