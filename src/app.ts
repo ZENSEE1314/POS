@@ -51,6 +51,7 @@ const PUBLIC_DIR = join(import.meta.dirname, '..', 'public');
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
+  '.txt': 'text/plain; charset=utf-8',
 };
 const LOGIN_ATTEMPTS = 10;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
@@ -134,6 +135,12 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
   const mockSecret = env.MOCK_PAY_SECRET ?? 'dev-mock-secret';
   const adminKey = env.PLATFORM_ADMIN_KEY;
   const signupOpen = env.SIGNUP_OPEN === '1';
+  // WeChat mini-program business-domain verification: WeChat fetches https://<domain>/<file>.txt at the
+  // domain root and compares the body byte for byte. The current file ships in public/; if WeChat ever
+  // issues a new one, set WECHAT_MP_VERIFY_FILE + WECHAT_MP_VERIFY_CONTENT in the server env (Railway)
+  // and redeploy — no code change needed. The env pair wins over the shipped file.
+  const wechatVerifyFile = (env.WECHAT_MP_VERIFY_FILE ?? 'tmV8KuDpli.txt').replace(/^\/+/, '');
+  const wechatVerifyContent = env.WECHAT_MP_VERIFY_CONTENT;
   const metrics = new Metrics();
   const loginLimiter = new RateLimiter(LOGIN_ATTEMPTS, LOGIN_WINDOW_MS);
   const apiLimiter = new RateLimiter(Number(env.API_PER_MINUTE ?? API_PER_MINUTE), 60_000);
@@ -469,6 +476,10 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
     let routeKey = `${req.method} ${url.pathname.startsWith('/api/') ? '/api/(unmatched)' : url.pathname.startsWith('/platform/') ? '/platform/(unmatched)' : '(static)'}`;
     let scope: { tenantId?: number; storeId?: number } = {};
     try {
+      if ((req.method === 'GET' || req.method === 'HEAD') && wechatVerifyContent && url.pathname === `/${wechatVerifyFile}`) {
+        routeKey = 'GET /(wechat-verify)';
+        return send(res, 200, wechatVerifyContent, 'text/plain; charset=utf-8', { 'Cache-Control': 'no-cache' });
+      }
       const m = /^\/webhooks\/(wechat|alipay)$/.exec(url.pathname);
       if (req.method === 'POST' && m) {
         const raw = await readRaw(req);
