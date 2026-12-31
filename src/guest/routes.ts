@@ -12,7 +12,7 @@ import {
   linkPhone, loginWithPassword, loginWithPhone, newBrowserNonce, registerWithPassword, renameCustomer, requestOtp, resetPassword, safeReturnPath,
   signInWithIdentity, createHandoffCode, exchangeHandoffCode, startSession, linkVerifiedPhone, guestPhone as parseGuestPhone,
 } from './accounts.ts';
-import { crmProfile, recordCrmContact, requestEmailCode, saveCrmProfile, verifyEmailCode } from '../crm.ts';
+import { backfillCustomerProfile, crmProfile, customerAvatar, recordCrmContact, requestEmailCode, saveCrmProfile, saveCustomerAvatar, verifyEmailCode } from '../crm.ts';
 import type { CrmSenders } from '../crm.ts';
 import type { IdentityProviders, LoginProvider, MiniProgramLogin } from './identity.ts';
 import { LOGIN_PROVIDERS } from './identity.ts';
@@ -248,7 +248,7 @@ export function registerGuestRoutes(route: RouteFn, deps: GuestDeps): void {
   });
 
   // ---- signed-in guest ----
-  route('GET', '/api/guest/me', false, signedIn(({ db }, id) => getCustomer(db, id)));
+  route('GET', '/api/guest/me', false, signedIn(async ({ db }, id) => { await backfillCustomerProfile(db, id); return getCustomer(db, id); }));
   route('PATCH', '/api/guest/me', false, signedIn(({ db, body }, id) => renameCustomer(db, id, body.name)));
   route('POST', '/api/guest/logout', false, async ({ db, token }) => {
     await endSession(db, token);
@@ -280,6 +280,14 @@ export function registerGuestRoutes(route: RouteFn, deps: GuestDeps): void {
     await recordCrmContact(db, customer.id, { company: body.company, source: 'wechat-signup' });
     return { customer, crm: await crmProfile(db, customer.id, body.company) };
   }));
+  route('POST', '/api/guest/me/avatar', false, signedIn(async ({ db, body }, id) => {
+    const crm = await saveCustomerAvatar(db, id, body.company, body.dataUrl);
+    return { customer: await getCustomer(db, id), crm };
+  }));
+  route('GET', '/api/guest/avatar/:id', false, async ({ db, params }) => {
+    const img = await customerAvatar(db, num(params[0]));
+    return new FileBody(img.mime, img.bytes);
+  });
   route('POST', '/api/guest/me/email/code', false, signedIn(({ db, body }, id) => requestEmailCode(db, id, body.email, crmSenders)));
   route('POST', '/api/guest/me/email/verify', false, signedIn(({ db, body }, id) => verifyEmailCode(db, id, body.code, body.company)));
 

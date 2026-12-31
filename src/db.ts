@@ -961,6 +961,18 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       'CREATE INDEX IF NOT EXISTS crm_deliveries_broadcast_status ON crm_broadcast_deliveries (broadcast_id, status)',
     ],
   },
+  {
+    // Profile backfill: CRM contacts carry the avatar too, and a WeChat
+    // chooseAvatar upload is stored server-side (temp paths die with the
+    // mini program session, so avatar_url points at /api/guest/avatar/:id).
+    id: 40,
+    statements: [
+      "ALTER TABLE crm_contacts ADD COLUMN IF NOT EXISTS avatar_url TEXT NOT NULL DEFAULT ''",
+      `CREATE TABLE IF NOT EXISTS customer_avatars (
+        customer_id BIGINT PRIMARY KEY REFERENCES customers(id),
+        mime TEXT NOT NULL, data TEXT NOT NULL, updated_at BIGINT NOT NULL)`,
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {

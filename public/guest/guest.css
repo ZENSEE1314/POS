@@ -355,6 +355,8 @@ button { font: inherit; }
   flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; font-weight: var(--weight-bold); font-size: var(--text-lg); text-decoration: none;
   color: var(--color-primary-strong); background: var(--color-primary-fg); box-shadow: var(--shadow-sm);
 }
+.g-avatar { overflow: hidden; }
+.g-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .g-avatar--big { width: 64px; height: 64px; font-size: var(--text-xl); color: var(--color-primary-fg); background: linear-gradient(140deg, var(--color-primary-light), var(--color-primary-strong)); }
 
 .g-quick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3) var(--space-2); margin-top: var(--space-3); }

@@ -29,7 +29,7 @@ export function crmSection(reload) {
       view: ({ contacts, queue }) => html`
         <h4>${t('crm.contacts')} (${contacts.length})</h4>
         ${dataTable({ caption: t('crm.contacts'), empty: t('crm.noContacts'), rows: contacts, cols: [
-          { label: t('admin.name'), cell: (c) => c.name || '-' },
+          { label: t('admin.name'), cell: (c) => (c.avatarUrl ? html`<img src="${c.avatarUrl}" alt="" style="width:28px;height:28px;border-radius:50%;object-fit:cover;vertical-align:middle"> ${c.name || '-'}` : c.name || '-') },
           { label: t('crm.phone'), cell: (c) => c.phone || '-' },
           { label: t('crm.email'), cell: (c) => (c.email ? html`${c.email}${c.emailVerifiedAt ? ' ✓' : ''}` : '-') },
           { label: t('crm.wechatId'), cell: (c) => html`<span class="muted">${c.wechatId || '-'}</span>` },
