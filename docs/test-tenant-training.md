@@ -7,7 +7,9 @@ never enable `SEED_DEMO` / `PAY_MODE=mock` on the live server.
 ## What it is
 - Separate company code **`test`** ("TEST — NightPOS Training"), **unlisted** in the guest directory.
 - Own store, TEST tables, TEST products, own bills/stock/members/reports. Real tenants are untouched.
-- One account per role, random 6-digit PINs shown **once** when created/reset.
+- Six training accounts, random 6-digit PINs shown **once** when created/reset.
+- **Every test account can see/use all admin features** (owner-level inside `test` only;
+  usernames keep the job label). Real companies' roles are unchanged.
 
 ## Admin (platform owner) — create / reset
 Needs the server's `PLATFORM_ADMIN_KEY` (never share it with staff):
@@ -26,9 +28,9 @@ curl -X POST https://zhaocaimao.work/platform/companies/test/active \
 ```
 
 ## Staff login
-Open the POS, company code **`test`**, your `test.<role>` username + PIN.
-Roles: host = bookings/open table · waiter = orders/stash · cashier = settle/shift ·
-manager = admin, gift/void/discount · finance = payroll/HQ read · owner = everything.
+Open the POS, company code **`test`**, your `test.<job>` username + PIN.
+All six (`test.owner/finance/manager/cashier/waiter/host`) open Admin, Stock, Reports,
+Payroll, HQ and Audit — practise any job from any test login.
 
 ## Guest / user test
 Open `/g/test` (e.g. https://zhaocaimao.work/g/test), register a test guest with a
@@ -43,7 +45,7 @@ test company login above. (WeChat mini-program points at the real venue — use 
 - [ ] Finance: payroll/commission + HQ summary show only TEST numbers
 - [ ] Owner: switch store, staff list, guest settings (keep listed = off)
 - [ ] Guest: register at /g/test, order, booking, queue number
-- [ ] Negative: waiter gift/void must be refused; wrong PIN refused
+- [ ] Every test login: Admin tab visible; wrong PIN refused
 
 ## Rules
 - **Cash only** for test bills — WeChat/Alipay online pay is real money even in `test`.

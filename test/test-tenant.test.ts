@@ -29,23 +29,34 @@ test('test tenant needs the platform key', async () => {
   assert.equal((await call('POST', '/platform/test-tenant', {})).status, 403);
 });
 
-test('creates unlisted test tenant with every role, reset rotates PINs', async () => {
+test('creates unlisted test tenant, every test user admin, reset rotates PINs', async () => {
   const first = await call('POST', '/platform/test-tenant', {}, admin);
   assert.equal(first.status, 200);
   assert.equal(first.json.company, 'test');
-  assert.deepEqual(first.json.accounts.map((a: any) => a.role), ['owner', 'finance', 'manager', 'cashier', 'waiter', 'host']);
+  assert.deepEqual(first.json.accounts.map((a: any) => a.username), ['test.owner', 'test.finance', 'test.manager', 'test.cashier', 'test.waiter', 'test.host']);
+  assert.ok(first.json.accounts.every((a: any) => a.role === 'owner'), 'all test users see admin features');
   for (const a of first.json.accounts) assert.match(a.pin, /^\d{6}$/);
   const tenant = await db.one("SELECT listed, active FROM tenants WHERE code = 'test'");
   assert.equal(tenant.listed, false); assert.equal(tenant.active, true);
 
-  const mgr = first.json.accounts.find((a: any) => a.role === 'manager');
+  const mgr = first.json.accounts.find((a: any) => a.username === 'test.manager');
   const login = await call('POST', '/api/login', { company: 'test', username: mgr.username, pin: mgr.pin });
   assert.equal(login.status, 200);
   const tables = await call('GET', '/api/tables', undefined, { Authorization: `Bearer ${login.json.token}` });
   assert.ok(tables.json.every((t: any) => String(t.name).startsWith('TEST-')));
+  // Every test account (incl. waiter/host labels) can open admin-only data; real roles unchanged below.
+  for (const a of first.json.accounts) {
+    const li = await call('POST', '/api/login', { company: 'test', username: a.username, pin: a.pin });
+    assert.equal(li.status, 200, a.username);
+    assert.equal(li.json.actor.role, 'owner', a.username);
+    const auditLog = await call('GET', '/api/audit', undefined, { Authorization: `Bearer ${li.json.token}` });
+    assert.equal(auditLog.status, 200, `${a.username} admin/audit`);
+    const staff = await call('GET', '/api/staff', undefined, { Authorization: `Bearer ${li.json.token}` });
+    assert.equal(staff.status, 200, `${a.username} admin/staff`);
+  }
 
   const second = await call('POST', '/platform/test-tenant', {}, admin);
-  const mgr2 = second.json.accounts.find((a: any) => a.role === 'manager');
+  const mgr2 = second.json.accounts.find((a: any) => a.username === 'test.manager');
   assert.notEqual(mgr2.pin, mgr.pin);
   assert.equal((await call('POST', '/api/login', { company: 'test', username: mgr.username, pin: mgr.pin })).status, 401);
   // seeded tenant untouched
