@@ -258,6 +258,7 @@ function renderShell() {
   unmountSyncPill = mountSyncPill();
   mountCurrentView();
   startOrderBadge();
+  startJoinsBadge();
   void refreshHeaderWidgets();
 }
 
@@ -303,9 +304,45 @@ async function enterApp() {
   void offlineSignedIn();
 }
 
+let stopJoinsBadge = null;
+const JOINS_BADGE_MS = 15_000;
+
+/** Count of new staff waiting for approval, on the Office tab, so an admin on any view notices them. */
+function startJoinsBadge() {
+  stopJoinsBadge?.();
+  stopJoinsBadge = null;
+  if (!can('admin.write')) return;
+  const tick = async () => {
+    const tab = document.querySelector('.tab[data-tab=office]');
+    if (!tab || document.visibilityState !== 'visible' || !syncState().online) return;
+    try {
+      const rows = await get('/api/joins');
+      let count = tab.querySelector('.tab__count');
+      if (!rows.length) { count?.remove(); return; }
+      if (!count) {
+        count = document.createElement('span');
+        count.className = 'tab__count';
+        tab.append(count);
+      }
+      count.textContent = String(rows.length);
+      count.setAttribute('aria-label', t('office.joinsBadge', { n: rows.length }));
+    } catch { /* offline or signed out: the badge keeps its last value */ }
+  };
+  void tick();
+  const timer = setInterval(tick, JOINS_BADGE_MS);
+  const onVisible = () => { if (document.visibilityState === 'visible') void tick(); };
+  document.addEventListener('visibilitychange', onVisible);
+  stopJoinsBadge = () => {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', onVisible);
+  };
+}
+
 function showLogin(prefill) {
   stopOrderBadge?.();
   stopOrderBadge = null;
+  stopJoinsBadge?.();
+  stopJoinsBadge = null;
   Object.assign(app, { actor: null, store: null, company: null, business: null });
   renderLogin(prefill);
 }
