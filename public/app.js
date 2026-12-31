@@ -61,8 +61,8 @@ const visibleTabs = () => TABS.filter((tab) => (!tab.perm || can(tab.perm)) && (
 // /admin (zhaocaimao.work/admin, linked from the WeChat mini program) opens straight on Admin
 // once signed in; roles without admin.write fall back to their first visible tab.
 const ADMIN_ENTRY = /^\/admin\/?$/.test(location.pathname);
-// WeChat mini program 商家后台: #mpStaff=<one-time code> = bound staff auto-login;
-// #mpBind=<one-time code> = first open, bind this WeChat after ID+PIN login.
+// WeChat mini program 商家后台: #mpStaff=<one-time code> = approved staff auto-login;
+// #mpBind=<one-time code> = not approved yet: one click sends the request, no ID/PIN form.
 const MP_STAFF_CODE = new URLSearchParams(location.hash.slice(1)).get('mpStaff');
 const MP_BIND_CODE = new URLSearchParams(location.hash.slice(1)).get('mpBind');
 const currentTabId = () => {
@@ -82,6 +82,20 @@ const langToggle = () => html`<div class="lang" role="group" aria-label="${t('la
 function renderLogin(prefill = {}) {
   unmountView?.();
   unmountView = null;
+  // 商家后台 first open: staff just click 微信登录 — the click sends a pending
+  // request and an admin approves it. No username/PIN, no join, no create-company.
+  if (MP_BIND_CODE) {
+    setHtml(appEl, html`<main class="login" id="main">
+    <div class="login__lang">${langToggle()}</div>
+    <section class="login__card panel" aria-labelledby="login-title">
+      <p class="login__eyebrow">${t('app.tagline')}</p>
+      <h1 id="login-title" class="login__title">${t('app.name')}</h1>
+      <p class="form-note">点下面用微信登录。第一次会发申请给管理员，批准后重新打开商家后台就自动登录，不用用户名和 PIN。<br>Tap to sign in with WeChat. First time sends a request; once an admin approves, reopening 商家后台 signs you in automatically.</p>
+      <p id="login-error" class="form-error" role="alert" hidden></p>
+      <button type="button" class="btn btn--primary btn--block" data-action="mpRequest">微信登录 · Sign in with WeChat</button>
+    </section></main>`);
+    return;
+  }
   setHtml(appEl, html`<main class="login" id="main">
     <div class="login__lang">${langToggle()}</div>
     <section class="login__card panel" aria-labelledby="login-title">
@@ -92,8 +106,6 @@ function renderLogin(prefill = {}) {
           <input id="username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" value="${prefill.username ?? ''}"></div>
         <div class="field"><label for="pin">${t('login.pin')}</label>
           <input id="pin" name="pin" type="password" inputmode="numeric" required autocomplete="current-password"></div>
-        ${MP_BIND_CODE ? html`<p class="form-note">同一微信账号：已有员工输入ID+PIN绑定；新员工点下面申请，管理员批准后自动登录，不用再注册。</p>
-        <button type="button" class="btn btn--block" data-action="mpRequest">申请成为员工（等管理员批准）</button>` : ''}
         ${partnerRef() ? html`<div class="form-note"><strong>推荐链接 · Referral ${partnerRef()}</strong><br>新用户点下面注册，自动记在推荐人名下；已有账号直接登录。<br><button type="button" class="link" data-action="signup">微信注册公司 / Sign up</button> · <button type="button" class="link" data-action="join">员工加入 / Join as staff</button></div>` : ''}
         <p id="login-error" class="form-error" role="alert" hidden></p>
         <button type="submit" class="btn btn--primary btn--block">${t('login.submit')}</button>
@@ -351,7 +363,17 @@ async function boot() {
   // Modules changed in Admin: rebuild the tabs (a tab that just disappeared falls back to the first one).
   window.addEventListener(BUSINESS_CHANGED, () => { if (app.actor) renderShell(); });
   delegate(document.body, {
-    click: { mpRequest: async () => { const name = prompt('你的名字 Your name'); if (!name) return; try { await post('/api/mp/staff/request', { code: MP_BIND_CODE, name }); toast('已申请，等管理员批准后重新打开商家后台'); } catch(e){ notifyError(e); } }, lang: changeLang, logout, signup: openSignup, join: () => openJoinDialog(partnerRef() ?? ''), syncPanel: openSyncPanel, printSettings: openPrintDialog, ...clockActions },
+    click: { mpRequest: async (el) => {
+      el.disabled = true;
+      try {
+        await post('/api/mp/staff/request', { code: MP_BIND_CODE, name: '' });
+        setHtml(appEl, html`<main class="login" id="main"><section class="login__card panel">
+          <p class="login__eyebrow">${t('app.tagline')}</p>
+          <h1 class="login__title">等管理员批准</h1>
+          <p class="form-note">申请已发。管理员批准后，重新打开商家后台就自动登录。<br>Request sent. Once an admin approves, reopen 商家后台 to sign in automatically.</p>
+        </section></main>`);
+      } catch (e) { notifyError(e); el.disabled = false; }
+    }, lang: changeLang, logout, signup: openSignup, join: () => openJoinDialog(partnerRef() ?? ''), syncPanel: openSyncPanel, printSettings: openPrintDialog, ...clockActions },
     change: { switchStore },
     submit: { login: submitLogin },
   });

@@ -146,7 +146,7 @@ function approveJoin(el, reload) {
   return formDialog({
     title: t('office.approveTitle', { name: j.name }), intro: t('office.approveJoinIntro'),
     fields: [
-      { name: 'role', label: t('office.role'), type: 'select', value: j.defaultRole, options: JOINABLE_ROLES.map((r) => ({ value: r, label: roleLabel(r) })) },
+      { name: 'role', label: t('office.role'), type: 'select', value: j.defaultRole, options: (j.wechat ? ['owner', ...JOINABLE_ROLES] : JOINABLE_ROLES).map((r) => ({ value: r, label: r === 'owner' ? `${roleLabel(r)} · Admin` : roleLabel(r) })) },
       { name: 'departmentId', label: t('office.department'), type: 'select', value: '',
         options: [{ value: '', label: t('office.noDept') }, ...(state.departments ?? []).filter((d) => d.active).map((d) => ({ value: String(d.id), label: d.name }))] },
     ],

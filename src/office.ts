@@ -156,7 +156,8 @@ export async function listJoins(db: Db, actor: Actor) {
     FROM staff_joins j LEFT JOIN departments d ON d.id = j.department_id LEFT JOIN stores s ON s.id = j.store_id
     WHERE j.status = 'pending' AND (j.tenant_id IS NULL OR (j.tenant_id = ? AND (? OR j.store_id = ?))) ORDER BY j.created_at`, [actor.tenantId, ...storeScope(actor)]);
   return rows.map((r) => ({ id: Number(r.id), name: r.name, username: r.username, phone: r.phone, department: r.department,
-    defaultRole: r.default_role ?? 'waiter', referralCode: r.referral_code ?? '', wechat: Boolean(r.wechat_mp_openid), storeName: r.store_name ?? '', createdAt: Number(r.created_at) }));
+    // WeChat click-to-sign-in approvals default to admin (owner) for testing; admin can pick another role.
+    defaultRole: r.wechat_mp_openid ? 'owner' : (r.default_role ?? 'waiter'), referralCode: r.referral_code ?? '', wechat: Boolean(r.wechat_mp_openid), storeName: r.store_name ?? '', createdAt: Number(r.created_at) }));
 }
 
 async function pendingJoin(t: Db, actor: Actor, id: number) {
@@ -170,9 +171,10 @@ export async function approveJoin(db: Db, actor: Actor, id: number, b: Record<st
   require_(actor, 'admin.write');
   return db.tx(async (t) => {
     const j = await pendingJoin(t, actor, id);
-    const role = (text(b.role) || j.default_role || 'waiter') as Role;
-    if (!JOINABLE_ROLES.includes(role)) throw new DomainError('role must be host, waiter, cashier or manager', 422);
-    if (role === 'manager' && actor.role !== 'owner') throw new DomainError('only the owner can approve a new manager', 403);
+    // WeChat click-to-sign-in: approved = admin (owner) by default for testing.
+    const role = (text(b.role) || (j.wechat_mp_openid ? 'owner' : j.default_role) || 'waiter') as Role;
+    if (role !== 'owner' && !JOINABLE_ROLES.includes(role)) throw new DomainError('role must be host, waiter, cashier, manager or owner', 422);
+    if ((role === 'manager' || role === 'owner') && actor.role !== 'owner') throw new DomainError('only the owner can approve a new manager or admin', 403);
     if (await t.one('SELECT 1 AS x FROM employees WHERE lower(username) = lower(?)', [j.username])) {
       throw new DomainError('username already used', 409);
     }
