@@ -160,11 +160,16 @@ export class MockLogin implements IdentityProvider {
 export interface MiniProgramLogin {
   readonly appId: string;
   login(code: string): Promise<IdentityProfile>;
+  /** Swaps a getPhoneNumber button code (user tapped 同意) for the verified mobile number. */
+  getPhoneNumber?(code: string): Promise<string>;
+  /** Sends one subscribe message; the user must have granted that template (one grant = one send). */
+  sendSubscribeMessage?(openid: string, templateId: string, title: string, body: string): Promise<void>;
 }
 
 export class WechatMiniProgramLogin implements MiniProgramLogin {
   readonly appId: string;
   private secret: string;
+  private tokenCache: { token: string; expiresAt: number } | null = null;
 
   constructor(appId: string, secret: string) {
     this.appId = appId;
@@ -178,14 +183,63 @@ export class WechatMiniProgramLogin implements MiniProgramLogin {
     // Mini programs no longer get the nickname at sign-in; the guest can set a name in the app.
     return { subject: r.openid, appId: this.appId, unionId: r.unionid || undefined, displayName: '' };
   }
+
+  /** Server access token (cgi-bin/token), cached until shortly before it expires. */
+  async accessToken(): Promise<string> {
+    if (this.tokenCache && this.tokenCache.expiresAt > Date.now() + 60_000) return this.tokenCache.token;
+    const q = new URLSearchParams({ grant_type: 'client_credential', appid: this.appId, secret: this.secret });
+    const r = await getJson(`https://api.weixin.qq.com/cgi-bin/token?${q}`);
+    if (r.errcode || !r.access_token) throw new Error(`wechat token: ${r.errcode ?? 'no token'} ${r.errmsg ?? ''}`);
+    this.tokenCache = { token: r.access_token, expiresAt: Date.now() + (Number(r.expires_in) || 7200) * 1000 };
+    return r.access_token;
+  }
+
+  async getPhoneNumber(code: string): Promise<string> {
+    const token = await this.accessToken();
+    const r = await getJson(`https://api.weixin.qq.com/wxa/business/getuserphonenumber?access_token=${encodeURIComponent(token)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+    });
+    const phone = r.phone_info?.purePhoneNumber || r.phone_info?.phoneNumber;
+    if (r.errcode || !phone) throw new Error(`wechat phone: ${r.errcode ?? 'no phone'} ${r.errmsg ?? ''}`);
+    return String(phone);
+  }
+
+  async sendSubscribeMessage(openid: string, templateId: string, title: string, body: string): Promise<void> {
+    const token = await this.accessToken();
+    // Template field names depend on the template chosen in the WeChat backend;
+    // thing1/thing2 is the common two-field shape. WECHAT_MP_SUBSCRIBE_FIELDS
+    // (comma list) overrides when the approved template uses other keywords.
+    const fields = (process.env.WECHAT_MP_SUBSCRIBE_FIELDS || 'thing1,thing2').split(',').map((s) => s.trim()).filter(Boolean);
+    const values = [title, body || title];
+    const data: Record<string, { value: string }> = {};
+    fields.forEach((f, i) => { data[f] = { value: (values[i] ?? title).slice(0, 20) }; });
+    const r = await getJson(`https://api.weixin.qq.com/cgi-bin/message/subscribe/send?access_token=${encodeURIComponent(token)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ touser: openid, template_id: templateId, page: 'pages/index/index', data }),
+    });
+    if (r.errcode) throw new Error(`wechat subscribe: ${r.errcode} ${r.errmsg ?? ''}`);
+  }
 }
 
 /** Development: WeChat DevTools with a test AppID; the same code always maps to the same test guest. */
 export class MockMiniProgramLogin implements MiniProgramLogin {
   readonly appId = 'mock-miniprogram';
+  /** Test hook: every subscribe send the mock was asked to make. */
+  sentSubscribe: Array<{ openid: string; templateId: string; title: string }> = [];
 
   async login(code: string): Promise<IdentityProfile> {
     return { subject: `mock-mp-${createHash('sha256').update(code).digest('hex').slice(0, 24)}`, appId: this.appId, displayName: '' };
+  }
+
+  /** Development: the button code itself carries the number, e.g. "phone:13800138000". */
+  async getPhoneNumber(code: string): Promise<string> {
+    const m = /^phone:(1[3-9]\d{9})$/.exec(code);
+    if (!m) throw new Error('wechat phone: mock code must be phone:<11-digit mobile>');
+    return m[1];
+  }
+
+  async sendSubscribeMessage(openid: string, templateId: string, title: string): Promise<void> {
+    this.sentSubscribe.push({ openid, templateId, title });
   }
 }
 

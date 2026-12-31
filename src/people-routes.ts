@@ -3,12 +3,14 @@ import type { Actor } from './auth.ts';
 import { addAttendance, clockIn, clockOut, editAttendance, listAttendance, myAttendance, salaryReport, setPay } from './attendance.ts';
 import { createBroadcast, listBroadcasts, staffNews, stopBroadcast } from './broadcasts.ts';
 import { listActivity } from './activity.ts';
+import { createCrmBroadcast, listCrmBroadcasts, listCrmContacts, processCrmBroadcast } from './crm.ts';
+import type { CrmSenders } from './crm.ts';
 
 interface Ctx { db: Db; actor: Actor; params: string[]; body: any; query: URLSearchParams }
 type RouteFn = (method: string, path: string, auth: boolean, handler: (ctx: Ctx) => unknown) => void;
 
 /** Attendance, salary, broadcasts and the activity log. */
-export function registerPeopleRoutes(route: RouteFn, { num }: { num: (v: unknown) => number }): void {
+export function registerPeopleRoutes(route: RouteFn, { num, crmSenders = {} }: { num: (v: unknown) => number; crmSenders?: CrmSenders }): void {
   const optional = (v: string | null) => (v === null || v === '' ? undefined : num(v));
   const range = (q: URLSearchParams) => [num(q.get('from') ?? 0), num(q.get('to') ?? Date.now() + 1)] as const;
 
@@ -35,6 +37,12 @@ export function registerPeopleRoutes(route: RouteFn, { num }: { num: (v: unknown
     return { ok: true };
   });
   route('GET', '/api/news', true, ({ db, actor }) => staffNews(db, actor));
+
+  // CRM: contacts captured at WeChat sign-up + broadcast queue (WeChat/SMS/email).
+  route('GET', '/api/crm/contacts', true, ({ db, actor, query }) => listCrmContacts(db, actor, query.get('q') ?? ''));
+  route('GET', '/api/crm/broadcasts', true, ({ db, actor }) => listCrmBroadcasts(db, actor));
+  route('POST', '/api/crm/broadcasts', true, ({ db, actor, body }) => createCrmBroadcast(db, actor, body, crmSenders));
+  route('POST', '/api/crm/broadcasts/:id/send', true, ({ db, actor, params }) => processCrmBroadcast(db, actor, num(params[0]), crmSenders));
 
   route('GET', '/api/activity', true, ({ db, actor, query }) => listActivity(db, actor, {
     from: optional(query.get('from')), to: optional(query.get('to')), staffId: optional(query.get('staff')),

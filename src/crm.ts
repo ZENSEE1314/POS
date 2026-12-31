@@ -1,0 +1,422 @@
+// CRM: every WeChat sign-up is recorded (name, verified phone, email, WeChat
+// openid/unionid) per company, with explicit per-channel marketing consent.
+// Broadcasts queue one delivery per consented contact and send through the
+// channel's provider when one is configured; with no provider the queue waits
+// (status stays 'queued' with a note) instead of pretending anything was sent.
+//
+// Channel realities, enforced here:
+//  - WeChat: mini programs cannot message freely. A subscribe message needs a
+//    template approved in the WeChat backend AND the user's consent grant for
+//    that template; one grant = one send (credits below).
+//  - SMS: Aliyun needs an approved sign + marketing template code.
+//  - Email: sent through EMAIL_WEBHOOK_URL (any mail service webhook); only
+//    verified addresses are mailed.
+import { createHash, randomInt } from 'node:crypto';
+import type { Db } from './db.ts';
+import { audit, DomainError } from './db.ts';
+import type { Actor } from './auth.ts';
+import { require_, whoOf } from './auth.ts';
+import type { MiniProgramLogin } from './guest/identity.ts';
+import type { SmsSender } from './guest/sms.ts';
+import { fetchWithTimeout } from './payments/http.ts';
+
+export type CrmChannel = 'wechat' | 'sms' | 'email';
+export const CRM_CHANNELS: CrmChannel[] = ['wechat', 'sms', 'email'];
+
+export interface CrmConsent { wechat?: boolean; sms?: boolean; email?: boolean }
+export interface CrmProfileInput {
+  name?: unknown; email?: unknown; avatarUrl?: unknown;
+  consent?: CrmConsent;
+  /** Subscribe-template grants from wx.requestSubscribeMessage: templateId -> accept/reject/ban. */
+  subscribe?: Record<string, string>;
+}
+
+export interface CrmSenders {
+  miniProgram?: MiniProgramLogin;
+  sms?: SmsSender;
+  /** Approved Aliyun marketing template code (ALIYUN_SMS_BROADCAST_TEMPLATE_CODE). */
+  smsTemplateCode?: string;
+  /** Approved WeChat subscribe template id (WECHAT_MP_SUBSCRIBE_TEMPLATE_ID). */
+  wechatTemplateId?: string;
+  /** Mail service webhook (EMAIL_WEBHOOK_URL); POST {to, subject, text, from}. */
+  emailWebhookUrl?: string;
+  emailFrom?: string;
+  /** Mock mode: providers simulate sends so the whole flow is testable. */
+  isMock?: boolean;
+}
+
+const MAX_NAME = 40;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const EMAIL_CODE_TTL_MS = 10 * 60_000;
+const EMAIL_CODE_MAX_ATTEMPTS = 5;
+const LIST_LIMIT = 500;
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+export function cleanEmail(v: unknown): string {
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  if (!EMAIL_RE.test(s) || s.length > 120) throw new DomainError('enter a valid email address', 422);
+  return s;
+}
+
+async function tenantIdByCode(db: Db, company: unknown): Promise<number | null> {
+  if (typeof company !== 'string' || !company.trim()) return null;
+  const t = await db.one('SELECT id FROM tenants WHERE lower(code) = lower(?)', [company.trim()]);
+  return t ? Number(t.id) : null;
+}
+
+/**
+ * Records/refreshes the CRM contact for a customer. Called on WeChat sign-in
+ * (company known from the entry link, else platform row tenant_id NULL) and
+ * whenever the guest saves profile/consent. Never downgrades known data:
+ * empty inputs keep what is already recorded; consent only changes when the
+ * caller passes it explicitly.
+ */
+export async function recordCrmContact(
+  db: Db, customerId: number,
+  opts: { company?: unknown; tenantId?: number | null; source?: string; consent?: CrmConsent } = {},
+): Promise<void> {
+  const tenantId = opts.tenantId !== undefined ? opts.tenantId : await tenantIdByCode(db, opts.company);
+  const c = await db.one(
+    `SELECT cu.display_name, cu.phone, cu.email, cu.email_verified_at,
+            (SELECT subject FROM customer_identities WHERE customer_id = cu.id AND provider = 'wechat' ORDER BY id LIMIT 1) AS openid,
+            (SELECT union_id FROM customer_identities WHERE customer_id = cu.id AND provider = 'wechat' ORDER BY id LIMIT 1) AS union_id
+     FROM customers cu WHERE cu.id = ?`, [customerId]);
+  if (!c) return;
+  const now = Date.now();
+  const consent = opts.consent;
+  await db.tx(async (t) => {
+    const existing = await t.one(
+      tenantId === null
+        ? 'SELECT * FROM crm_contacts WHERE customer_id = ? AND tenant_id IS NULL FOR UPDATE'
+        : 'SELECT * FROM crm_contacts WHERE customer_id = ? AND tenant_id = ? FOR UPDATE',
+      tenantId === null ? [customerId] : [customerId, tenantId]);
+    // A venue contact inherits consent already given at platform sign-up.
+    const platform = !existing && tenantId !== null
+      ? await t.one('SELECT * FROM crm_contacts WHERE customer_id = ? AND tenant_id IS NULL', [customerId])
+      : null;
+    const pick = (channel: CrmChannel): boolean => {
+      if (consent && typeof consent[channel] === 'boolean') return consent[channel]!;
+      if (existing) return Boolean(existing[`consent_${channel}`]);
+      if (platform) return Boolean(platform[`consent_${channel}`]);
+      return false;
+    };
+    const values = {
+      name: c.display_name || existing?.name || platform?.name || '',
+      phone: c.phone ?? existing?.phone ?? platform?.phone ?? null,
+      email: c.email ?? existing?.email ?? platform?.email ?? null,
+      emailVerifiedAt: c.email_verified_at ?? existing?.email_verified_at ?? platform?.email_verified_at ?? null,
+      openid: c.openid ?? existing?.wechat_openid ?? platform?.wechat_openid ?? null,
+      unionId: c.union_id ?? existing?.wechat_unionid ?? platform?.wechat_unionid ?? null,
+      wechat: pick('wechat'), sms: pick('sms'), emailConsent: pick('email'),
+    };
+    const consentAt = consent ? now : (existing?.consent_at ?? platform?.consent_at ?? null);
+    if (existing) {
+      await t.run(
+        `UPDATE crm_contacts SET name = ?, phone = ?, email = ?, email_verified_at = ?, wechat_openid = ?,
+           wechat_unionid = ?, consent_wechat = ?, consent_sms = ?, consent_email = ?, consent_at = ?,
+           source = CASE WHEN ? <> '' THEN ? ELSE source END, updated_at = ?, last_seen_at = ?
+         WHERE id = ?`,
+        [values.name, values.phone, values.email, values.emailVerifiedAt, values.openid, values.unionId,
+          values.wechat, values.sms, values.emailConsent, consentAt,
+          opts.source ?? '', opts.source ?? '', now, now, existing.id]);
+    } else {
+      await t.run(
+        `INSERT INTO crm_contacts (tenant_id, customer_id, name, phone, email, email_verified_at,
+           wechat_openid, wechat_unionid, source, consent_wechat, consent_sms, consent_email, consent_at,
+           created_at, updated_at, last_seen_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [tenantId, customerId, values.name, values.phone, values.email, values.emailVerifiedAt,
+          values.openid, values.unionId, opts.source ?? '', values.wechat, values.sms, values.emailConsent,
+          consentAt, now, now, now]);
+    }
+  });
+}
+
+/** What the guest sees about their own CRM profile + what is still missing. */
+export async function crmProfile(db: Db, customerId: number, company?: unknown) {
+  const tenantId = await tenantIdByCode(db, company);
+  const contact = await db.one(
+    tenantId === null
+      ? 'SELECT * FROM crm_contacts WHERE customer_id = ? ORDER BY (tenant_id IS NULL) DESC, last_seen_at DESC LIMIT 1'
+      : 'SELECT * FROM crm_contacts WHERE customer_id = ? AND (tenant_id = ? OR tenant_id IS NULL) ORDER BY (tenant_id IS NULL) ASC LIMIT 1',
+    tenantId === null ? [customerId] : [customerId, tenantId]);
+  const c = await db.one('SELECT display_name, phone, email, email_verified_at, avatar_url FROM customers WHERE id = ?', [customerId]);
+  return {
+    name: c?.display_name ?? '', phone: c?.phone ?? null,
+    email: c?.email ?? null, emailVerified: Boolean(c?.email_verified_at),
+    avatarUrl: c?.avatar_url ?? '',
+    wechatId: contact?.wechat_openid ?? null,
+    consent: {
+      wechat: Boolean(contact?.consent_wechat), sms: Boolean(contact?.consent_sms), email: Boolean(contact?.consent_email),
+    },
+    missing: [
+      ...(!c?.display_name ? ['name'] : []),
+      ...(!c?.phone ? ['phone'] : []),
+      ...(!c?.email ? ['email'] : !c?.email_verified_at ? ['emailVerify'] : []),
+    ],
+  };
+}
+
+/** Guest saves name/email/avatar + marketing consent (the sign-up form in the mini program). */
+export async function saveCrmProfile(db: Db, customerId: number, company: unknown, input: CrmProfileInput) {
+  if (typeof input.name === 'string' && input.name.trim()) {
+    await db.run('UPDATE customers SET display_name = ? WHERE id = ?', [input.name.trim().slice(0, MAX_NAME), customerId]);
+  }
+  if (typeof input.avatarUrl === 'string' && input.avatarUrl.trim()) {
+    await db.run('UPDATE customers SET avatar_url = ? WHERE id = ?', [input.avatarUrl.trim().slice(0, 500), customerId]);
+  }
+  if (input.email !== undefined && input.email !== null && String(input.email).trim() !== '') {
+    const email = cleanEmail(input.email);
+    const cur = await db.one('SELECT email FROM customers WHERE id = ?', [customerId]);
+    if (cur?.email !== email) {
+      await db.run('UPDATE customers SET email = ?, email_verified_at = NULL WHERE id = ?', [email, customerId]);
+    }
+  }
+  if (input.subscribe && typeof input.subscribe === 'object') {
+    for (const [templateId, result] of Object.entries(input.subscribe)) {
+      if (result !== 'accept' || !/^[A-Za-z0-9_-]{8,80}$/.test(templateId)) continue;
+      await db.run(
+        `INSERT INTO crm_wechat_subscriptions (customer_id, template_id, credits, updated_at) VALUES (?,?,1,?)
+         ON CONFLICT (customer_id, template_id) DO UPDATE SET credits = crm_wechat_subscriptions.credits + 1, updated_at = EXCLUDED.updated_at`,
+        [customerId, templateId, Date.now()]);
+    }
+  }
+  const consent: CrmConsent = {};
+  for (const ch of CRM_CHANNELS) {
+    if (typeof input.consent?.[ch] === 'boolean') consent[ch] = input.consent[ch];
+  }
+  // A subscribe-template grant is also WeChat marketing consent for that template.
+  if (input.subscribe && Object.values(input.subscribe).includes('accept') && consent.wechat === undefined) consent.wechat = true;
+  await recordCrmContact(db, customerId, { company, source: 'wechat-signup', consent: Object.keys(consent).length ? consent : undefined });
+  return crmProfile(db, customerId, company);
+}
+
+/** Sends (or queues) the 6-digit email verification code. Returns devCode only in mock mode. */
+export async function requestEmailCode(db: Db, customerId: number, rawEmail: unknown, senders: CrmSenders) {
+  const email = cleanEmail(rawEmail);
+  const cur = await db.one('SELECT email, email_verified_at FROM customers WHERE id = ?', [customerId]);
+  if (cur?.email !== email) await db.run('UPDATE customers SET email = ?, email_verified_at = NULL WHERE id = ?', [email, customerId]);
+  const prev = await db.one('SELECT sent_at FROM crm_email_codes WHERE customer_id = ?', [customerId]);
+  if (prev && Date.now() - prev.sent_at < 60_000) throw new DomainError('please wait a minute before asking for another code', 429);
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const now = Date.now();
+  await db.run(
+    `INSERT INTO crm_email_codes (customer_id, email, code_hash, attempts, sent_at, expires_at) VALUES (?,?,?,0,?,?)
+     ON CONFLICT (customer_id) DO UPDATE SET email = EXCLUDED.email, code_hash = EXCLUDED.code_hash,
+       attempts = 0, sent_at = EXCLUDED.sent_at, expires_at = EXCLUDED.expires_at`,
+    [customerId, email, sha256(`${customerId}:${email}:${code}`), now, now + EMAIL_CODE_TTL_MS]);
+  let delivered = false;
+  if (senders.emailWebhookUrl) {
+    await sendEmail(senders, email, 'Your verification code 邮箱验证码', `Your code is ${code}. It works for 10 minutes.`);
+    delivered = true;
+  }
+  await recordCrmContact(db, customerId, { source: 'wechat-signup' });
+  return { sent: delivered, queued: !delivered, ...(senders.isMock ? { devCode: code } : {}) };
+}
+
+export async function verifyEmailCode(db: Db, customerId: number, rawCode: unknown, company?: unknown) {
+  const outcome = await db.tx(async (t) => {
+    const row = await t.one('SELECT * FROM crm_email_codes WHERE customer_id = ? FOR UPDATE', [customerId]);
+    if (!row || row.expires_at < Date.now() || row.attempts >= EMAIL_CODE_MAX_ATTEMPTS) return 'expired';
+    if (sha256(`${customerId}:${row.email}:${String(rawCode ?? '').trim()}`) !== row.code_hash) {
+      await t.run('UPDATE crm_email_codes SET attempts = attempts + 1 WHERE customer_id = ?', [customerId]);
+      return 'wrong';
+    }
+    await t.run('DELETE FROM crm_email_codes WHERE customer_id = ?', [customerId]);
+    await t.run('UPDATE customers SET email = ?, email_verified_at = ? WHERE id = ?', [row.email, Date.now(), customerId]);
+    return 'ok';
+  });
+  if (outcome === 'expired') throw new DomainError('code expired, ask for a new one', 401);
+  if (outcome === 'wrong') throw new DomainError('wrong code', 401);
+  await recordCrmContact(db, customerId, { company, source: 'wechat-signup' });
+  // Keep every venue contact of this customer in step with the verified email.
+  await db.run('UPDATE crm_contacts SET email = (SELECT email FROM customers WHERE id = ?), email_verified_at = ? WHERE customer_id = ?',
+    [customerId, Date.now(), customerId]);
+  return crmProfile(db, customerId, company);
+}
+
+async function sendEmail(senders: CrmSenders, to: string, subject: string, text: string): Promise<void> {
+  if (!senders.emailWebhookUrl) throw new Error('email provider not configured (EMAIL_WEBHOOK_URL)');
+  const res = await fetchWithTimeout(senders.emailWebhookUrl, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ to, subject, text, from: senders.emailFrom ?? '' }),
+  });
+  if (!res.ok) throw new Error(`email webhook ${res.status}`);
+}
+
+// ---- admin ----
+
+export function listCrmContacts(db: Db, actor: Actor, search = '') {
+  require_(actor, 'admin.write');
+  const q = `%${search.trim()}%`;
+  return db.all(
+    `SELECT id, customer_id AS "customerId", name, phone, email, email_verified_at AS "emailVerifiedAt",
+            wechat_openid AS "wechatId", wechat_unionid AS "wechatUnionId", source,
+            consent_wechat AS "consentWechat", consent_sms AS "consentSms", consent_email AS "consentEmail",
+            created_at AS "createdAt", last_seen_at AS "lastSeenAt"
+     FROM crm_contacts WHERE tenant_id = ?
+       AND (? = '%%' OR name ILIKE ? OR phone ILIKE ? OR email ILIKE ? OR wechat_openid ILIKE ?)
+     ORDER BY last_seen_at DESC LIMIT ${LIST_LIMIT}`,
+    [actor.tenantId, q, q, q, q, q]);
+}
+
+export function listCrmBroadcasts(db: Db, actor: Actor) {
+  require_(actor, 'admin.write');
+  return db.all(
+    `SELECT b.id, b.channel, b.title, b.body, b.status, b.note, b.created_at AS "createdAt", b.sent_at AS "sentAt",
+            (SELECT count(*) FROM crm_broadcast_deliveries d WHERE d.broadcast_id = b.id) AS total,
+            (SELECT count(*) FROM crm_broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.status = 'sent') AS sent,
+            (SELECT count(*) FROM crm_broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.status = 'failed') AS failed,
+            (SELECT count(*) FROM crm_broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.status = 'queued') AS queued,
+            (SELECT count(*) FROM crm_broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.status = 'skipped') AS skipped
+     FROM crm_broadcasts b WHERE b.tenant_id = ? ORDER BY b.id DESC LIMIT 100`,
+    [actor.tenantId]);
+}
+
+const addressOf = (channel: CrmChannel, c: any): string | null =>
+  channel === 'wechat' ? (c.wechat_openid || null)
+    : channel === 'sms' ? (c.phone || null)
+      : (c.email && c.email_verified_at ? c.email : null);
+
+/**
+ * Creates a broadcast and queues one delivery per contact who consented to
+ * that channel and has a usable address. Then tries to send right away;
+ * whatever cannot go out stays queued for the retry button.
+ */
+export async function createCrmBroadcast(
+  db: Db, actor: Actor, input: { channel?: unknown; title?: unknown; body?: unknown }, senders: CrmSenders,
+) {
+  require_(actor, 'admin.write');
+  const channel = String(input.channel ?? '') as CrmChannel;
+  if (!CRM_CHANNELS.includes(channel)) throw new DomainError('channel must be wechat, sms or email', 422);
+  const title = typeof input.title === 'string' ? input.title.trim() : '';
+  const body = typeof input.body === 'string' ? input.body.trim() : '';
+  if (!title || title.length > 80) throw new DomainError('title: 1 to 80 characters', 422);
+  if (body.length > 1000) throw new DomainError('body is too long (max 1000)', 422);
+  const templateId = channel === 'wechat' ? (senders.wechatTemplateId ?? null)
+    : channel === 'sms' ? (senders.smsTemplateCode ?? null) : null;
+  const now = Date.now();
+  const id = await db.tx(async (t) => {
+    const broadcastId = await t.insert(
+      'INSERT INTO crm_broadcasts (tenant_id, channel, title, body, template_id, created_by, created_at) VALUES (?,?,?,?,?,?,?)',
+      [actor.tenantId, channel, title, body, templateId, actor.id, now]);
+    const contacts = await t.all(
+      `SELECT * FROM crm_contacts WHERE tenant_id = ? AND consent_${channel} = TRUE ORDER BY id`, [actor.tenantId]);
+    let queued = 0;
+    for (const c of contacts) {
+      const address = addressOf(channel, c);
+      if (!address) continue;
+      await t.run(
+        `INSERT INTO crm_broadcast_deliveries (broadcast_id, contact_id, customer_id, channel, address, created_at)
+         VALUES (?,?,?,?,?,?) ON CONFLICT (broadcast_id, contact_id) DO NOTHING`,
+        [broadcastId, c.id, c.customer_id, channel, address, now]);
+      queued++;
+    }
+    await audit(t, whoOf(actor), 'crm.broadcast.create', 'crm_broadcast', broadcastId, { channel, title, queued });
+    return broadcastId;
+  });
+  return processCrmBroadcast(db, actor, id, senders);
+}
+
+function providerReady(channel: CrmChannel, senders: CrmSenders): string | null {
+  if (channel === 'wechat') {
+    if (!senders.miniProgram?.sendSubscribeMessage) return 'WeChat mini program not configured';
+    if (!senders.wechatTemplateId) return 'no subscribe template configured (WECHAT_MP_SUBSCRIBE_TEMPLATE_ID)';
+  }
+  if (channel === 'sms') {
+    if (!senders.sms?.sendTemplate) return 'SMS provider not configured';
+    if (!senders.smsTemplateCode) return 'no SMS marketing template configured (ALIYUN_SMS_BROADCAST_TEMPLATE_CODE)';
+  }
+  if (channel === 'email' && !senders.emailWebhookUrl && !senders.isMock) return 'email provider not configured (EMAIL_WEBHOOK_URL)';
+  return null;
+}
+
+/** Sends every queued/failed delivery of one broadcast; consent is re-checked at send time. */
+export async function processCrmBroadcast(db: Db, actor: Actor, id: number, senders: CrmSenders) {
+  require_(actor, 'admin.write');
+  const b = await db.one('SELECT * FROM crm_broadcasts WHERE id = ? AND tenant_id = ?', [id, actor.tenantId]);
+  if (!b) throw new DomainError('broadcast not found', 404);
+  const channel = b.channel as CrmChannel;
+  const notReady = providerReady(channel, senders);
+  if (notReady) {
+    await db.run("UPDATE crm_broadcasts SET status = 'queued', note = ? WHERE id = ?", [notReady, id]);
+    return broadcastSummary(db, id);
+  }
+  await db.run("UPDATE crm_broadcasts SET status = 'sending', note = '' WHERE id = ?", [id]);
+  const deliveries = await db.all(
+    `SELECT d.*, c.consent_${channel} AS consent FROM crm_broadcast_deliveries d
+     JOIN crm_contacts c ON c.id = d.contact_id
+     WHERE d.broadcast_id = ? AND d.status IN ('queued','failed') ORDER BY d.id`, [id]);
+  for (const d of deliveries) {
+    try {
+      if (!d.consent) throw Object.assign(new Error('consent withdrawn'), { skip: true });
+      if (channel === 'wechat') {
+        const templateId = b.template_id || senders.wechatTemplateId!;
+        const used = await db.run(
+          'UPDATE crm_wechat_subscriptions SET credits = credits - 1, updated_at = ? WHERE customer_id = ? AND template_id = ? AND credits > 0',
+          [Date.now(), d.customer_id, templateId]);
+        if (!used) throw Object.assign(new Error('no subscribe consent credit for this template'), { skip: true });
+        try {
+          await senders.miniProgram!.sendSubscribeMessage!(d.address, templateId, b.title, b.body);
+        } catch (e) {
+          await db.run('UPDATE crm_wechat_subscriptions SET credits = credits + 1 WHERE customer_id = ? AND template_id = ?',
+            [d.customer_id, templateId]);
+          throw e;
+        }
+      } else if (channel === 'sms') {
+        await senders.sms!.sendTemplate!(d.address, b.template_id || senders.smsTemplateCode!,
+          { title: b.title, body: b.body || b.title, content: b.body || b.title });
+      } else if (senders.isMock && !senders.emailWebhookUrl) {
+        // Development stand-in: nothing leaves the server.
+      } else {
+        await sendEmail(senders, d.address, b.title, b.body || b.title);
+      }
+      await db.run("UPDATE crm_broadcast_deliveries SET status = 'sent', error = '', sent_at = ? WHERE id = ?", [Date.now(), d.id]);
+    } catch (e: any) {
+      await db.run('UPDATE crm_broadcast_deliveries SET status = ?, error = ? WHERE id = ?',
+        [e?.skip ? 'skipped' : 'failed', String(e?.message ?? e).slice(0, 300), d.id]);
+    }
+  }
+  const counts = await db.one(
+    `SELECT count(*) FILTER (WHERE status = 'sent') AS sent, count(*) FILTER (WHERE status = 'failed') AS failed,
+            count(*) FILTER (WHERE status = 'queued') AS queued, count(*) AS total
+     FROM crm_broadcast_deliveries WHERE broadcast_id = ?`, [id]);
+  const status = Number(counts.failed) > 0 && Number(counts.sent) > 0 ? 'partial'
+    : Number(counts.failed) > 0 ? 'failed'
+      : Number(counts.queued) > 0 ? 'queued' : 'sent';
+  await db.run('UPDATE crm_broadcasts SET status = ?, sent_at = ? WHERE id = ?', [status, Date.now(), id]);
+  return broadcastSummary(db, id);
+}
+
+async function broadcastSummary(db: Db, id: number) {
+  const rows = await db.all(
+    `SELECT b.id, b.channel, b.title, b.body, b.status, b.note, b.created_at AS "createdAt", b.sent_at AS "sentAt",
+            (SELECT count(*) FROM crm_broadcast_deliveries d WHERE d.broadcast_id = b.id) AS total,
+            (SELECT count(*) FROM crm_broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.status = 'sent') AS sent,
+            (SELECT count(*) FROM crm_broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.status = 'failed') AS failed,
+            (SELECT count(*) FROM crm_broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.status = 'queued') AS queued,
+            (SELECT count(*) FROM crm_broadcast_deliveries d WHERE d.broadcast_id = b.id AND d.status = 'skipped') AS skipped
+     FROM crm_broadcasts b WHERE b.id = ?`, [id]);
+  const r = rows[0];
+  return { ...r, total: Number(r.total), sent: Number(r.sent), failed: Number(r.failed), queued: Number(r.queued), skipped: Number(r.skipped) };
+}
+
+export function buildCrmSenders(env: NodeJS.ProcessEnv, miniProgram?: MiniProgramLogin, sms?: SmsSender): CrmSenders {
+  const isMock = env.PAY_MODE === 'mock';
+  return {
+    miniProgram, sms, isMock,
+    smsTemplateCode: env.ALIYUN_SMS_BROADCAST_TEMPLATE_CODE || (isMock ? 'MOCK_BROADCAST' : undefined),
+    wechatTemplateId: env.WECHAT_MP_SUBSCRIBE_TEMPLATE_ID
+      || (env.WECHAT_MP_SUBSCRIBE_TEMPLATES || '').split(',').map((s) => s.trim()).filter(Boolean)[0]
+      || (isMock ? 'mock-template' : undefined),
+    emailWebhookUrl: env.EMAIL_WEBHOOK_URL || undefined,
+    emailFrom: env.EMAIL_FROM || undefined,
+  };
+}
+
+/** Template ids the mini program may ask subscribe consent for. */
+export function subscribeTemplates(env: NodeJS.ProcessEnv): string[] {
+  const list = (env.WECHAT_MP_SUBSCRIBE_TEMPLATES || env.WECHAT_MP_SUBSCRIBE_TEMPLATE_ID || '')
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  return list.length ? list : (env.PAY_MODE === 'mock' ? ['mock-template'] : []);
+}

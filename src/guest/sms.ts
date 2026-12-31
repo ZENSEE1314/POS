@@ -5,13 +5,20 @@ import { fetchWithTimeout } from '../payments/http.ts';
 export interface SmsSender {
   readonly live: boolean;
   sendCode(phone: string, code: string): Promise<void>;
+  /** Marketing/notice template (CRM broadcast); absent when no broadcast template is approved/configured. */
+  sendTemplate?(phone: string, templateCode: string, params: Record<string, string>): Promise<void>;
 }
 
 /** Development: nothing is sent; the API hands the code back so the flow can be tested. */
 export class MockSms implements SmsSender {
   readonly live = false;
+  sentTemplates: Array<{ phone: string; templateCode: string }> = [];
 
   async sendCode(): Promise<void> {}
+
+  async sendTemplate(phone: string, templateCode: string): Promise<void> {
+    this.sentTemplates.push({ phone, templateCode });
+  }
 }
 
 export interface AliyunSmsConfig {
@@ -35,10 +42,15 @@ export class AliyunSms implements SmsSender {
   }
 
   signedQuery(phone: string, code: string, timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), nonce = randomUUID()): string {
+    return this.signedTemplateQuery(phone, this.cfg.templateCode, { code }, timestamp, nonce);
+  }
+
+  signedTemplateQuery(phone: string, templateCode: string, templateParams: Record<string, string>,
+    timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), nonce = randomUUID()): string {
     const params: Record<string, string> = {
       AccessKeyId: this.cfg.accessKeyId, Action: 'SendSms', Format: 'JSON', PhoneNumbers: phone, RegionId: 'cn-hangzhou',
       SignName: this.cfg.signName, SignatureMethod: 'HMAC-SHA1', SignatureNonce: nonce, SignatureVersion: '1.0',
-      TemplateCode: this.cfg.templateCode, TemplateParam: JSON.stringify({ code }), Timestamp: timestamp, Version: '2017-05-25',
+      TemplateCode: templateCode, TemplateParam: JSON.stringify(templateParams), Timestamp: timestamp, Version: '2017-05-25',
     };
     const canonical = Object.keys(params).sort().map((k) => `${pct(k)}=${pct(params[k])}`).join('&');
     const signature = createHmac('sha1', `${this.cfg.accessKeySecret}&`).update(`GET&${pct('/')}&${pct(canonical)}`).digest('base64');
@@ -46,7 +58,11 @@ export class AliyunSms implements SmsSender {
   }
 
   async sendCode(phone: string, code: string): Promise<void> {
-    const res = await fetchWithTimeout(`${this.cfg.endpoint ?? 'https://dysmsapi.aliyuncs.com'}/?${this.signedQuery(phone, code)}`);
+    await this.sendTemplate(phone, this.cfg.templateCode, { code });
+  }
+
+  async sendTemplate(phone: string, templateCode: string, params: Record<string, string>): Promise<void> {
+    const res = await fetchWithTimeout(`${this.cfg.endpoint ?? 'https://dysmsapi.aliyuncs.com'}/?${this.signedTemplateQuery(phone, templateCode, params)}`);
     const json = (await res.json().catch(() => ({}))) as any;
     if (json.Code !== 'OK') throw new Error(`sms not sent: ${json.Code ?? res.status} ${json.Message ?? ''}`);
   }

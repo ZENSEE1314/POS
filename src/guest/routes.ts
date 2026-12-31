@@ -10,8 +10,10 @@ import { HtmlPage, Redirect } from '../responses.ts';
 import {
   consumeAuthState, createAuthState, createLoginCode, customerIdFromToken, endSession, exchangeLoginCode, getCustomer, guestPhone, issuePasswordReset,
   linkPhone, loginWithPassword, loginWithPhone, newBrowserNonce, registerWithPassword, renameCustomer, requestOtp, resetPassword, safeReturnPath,
-  signInWithIdentity, createHandoffCode, exchangeHandoffCode, startSession,
+  signInWithIdentity, createHandoffCode, exchangeHandoffCode, startSession, linkVerifiedPhone, guestPhone as parseGuestPhone,
 } from './accounts.ts';
+import { crmProfile, recordCrmContact, requestEmailCode, saveCrmProfile, verifyEmailCode } from '../crm.ts';
+import type { CrmSenders } from '../crm.ts';
 import type { IdentityProviders, LoginProvider, MiniProgramLogin } from './identity.ts';
 import { LOGIN_PROVIDERS } from './identity.ts';
 import type { SmsSender } from './sms.ts';
@@ -65,6 +67,9 @@ export interface GuestDeps {
   identities: IdentityProviders;
   /** WeChat mini program sign-in; on when WECHAT_MP_APPID + WECHAT_MP_SECRET are set (or in mock mode). */
   miniProgram?: MiniProgramLogin;
+  /** CRM broadcast/email providers + subscribe templates the mini program may request consent for. */
+  crmSenders?: CrmSenders;
+  subscribeTemplates?: string[];
   sms?: SmsSender;
   baseUrl: string;
   isMock: boolean;
@@ -96,6 +101,7 @@ button{margin-top:16px;width:100%;min-height:44px;font:inherit;font-weight:800;b
 /** Customer app API (/api/guest/*) plus the staff endpoints that handle what guests send. */
 export function registerGuestRoutes(route: RouteFn, deps: GuestDeps): void {
   const { payProviders, identities, miniProgram, sms, baseUrl, isMock, num } = deps;
+  const crmSenders: CrmSenders = deps.crmSenders ?? { miniProgram, sms, isMock };
   const mpLoginLimiter = new RateLimiter(MP_LOGIN_PER_IP_PER_10MIN, 10 * 60_000);
   const otpIpLimiter = new RateLimiter(deps.otpPerIpPerHour ?? OTP_PER_IP_PER_HOUR, HOUR_MS);
   const otpPhoneHourly = new RateLimiter(OTP_PER_PHONE_PER_HOUR, HOUR_MS);
@@ -121,6 +127,7 @@ export function registerGuestRoutes(route: RouteFn, deps: GuestDeps): void {
     login: { wechat: Boolean(identities.wechat), alipay: Boolean(identities.alipay), douyin: Boolean(identities.douyin), phone: Boolean(sms), password: true },
     payments: { wechat: Boolean(payProviders.wechat), alipay: Boolean(payProviders.alipay) },
     miniProgram: Boolean(miniProgram),
+    subscribeTemplates: deps.subscribeTemplates ?? [],
   }));
   route('GET', '/api/guest/directory', false, ({ db, query }) => searchDirectory(db, query.get('q') ?? '', query.get('city') ?? ''));
   route('GET', '/api/guest/me/places', false, signedIn(({ db }, id) => myPlaces(db, id)));
@@ -190,7 +197,13 @@ export function registerGuestRoutes(route: RouteFn, deps: GuestDeps): void {
       try { await claimReferral(db, customerId, promoCompany, promoCode); referralApplied = true; }
       catch { /* own/used/ineligible code: sign-in still succeeds */ }
     }
-    return { ...(await startSession(db, customerId)), referralApplied };
+    // CRM: record name/phone/email/WeChat id + consent from the sign-up form.
+    if (body.profile && typeof body.profile === 'object') {
+      try { await saveCrmProfile(db, customerId, promoCompany, body.profile); } catch { /* sign-in still succeeds */ }
+    }
+    await recordCrmContact(db, customerId, { company: promoCompany, source: 'wechat-signup' });
+    const session = await startSession(db, customerId);
+    return { ...session, referralApplied, crm: await crmProfile(db, customerId, promoCompany) };
   });
   route('POST', '/api/guest/mp/handoff', false, signedIn(({ db }, id) => createHandoffCode(db, id)));
   route('POST', '/api/guest/mp/session', false, ({ db, body }) => exchangeHandoffCode(db, body.code));
@@ -246,6 +259,23 @@ export function registerGuestRoutes(route: RouteFn, deps: GuestDeps): void {
     return linkPhone(db, id, token, body.phone, body.code);
   }));
   route('GET', '/api/guest/account/:company', false, signedIn(({ db, params }, id) => accountAt(db, id, params[0])));
+
+  // ---- CRM profile: name / email / consent captured at WeChat sign-up ----
+  route('GET', '/api/guest/me/crm', false, signedIn(({ db, query }, id) => crmProfile(db, id, query.get('company') ?? undefined)));
+  route('POST', '/api/guest/me/crm', false, signedIn(({ db, body }, id) => saveCrmProfile(db, id, body.company, body)));
+  // WeChat getPhoneNumber consent tap -> verified phone, recorded to CRM.
+  route('POST', '/api/guest/mp/phone', false, signedIn(async ({ db, body, token }, id) => {
+    if (!miniProgram?.getPhoneNumber) throw new DomainError('WeChat phone sign-in is not available yet', 404);
+    if (typeof body.code !== 'string' || !body.code || body.code.length > 512) throw new DomainError('code required', 422);
+    let phone: string;
+    try { phone = parseGuestPhone(await miniProgram.getPhoneNumber(body.code)); }
+    catch (e) { throw new DomainError(e instanceof DomainError ? e.message : 'could not get your WeChat phone number, please try again', 502); }
+    const customer = await linkVerifiedPhone(db, id, token, phone);
+    await recordCrmContact(db, customer.id, { company: body.company, source: 'wechat-signup' });
+    return { customer, crm: await crmProfile(db, customer.id, body.company) };
+  }));
+  route('POST', '/api/guest/me/email/code', false, signedIn(({ db, body }, id) => requestEmailCode(db, id, body.email, crmSenders)));
+  route('POST', '/api/guest/me/email/verify', false, signedIn(({ db, body }, id) => verifyEmailCode(db, id, body.code, body.company)));
 
   route('POST', '/api/guest/orders', false, signedIn(({ db, body }, id) => placeOrder(db, id, body)));
   route('POST', '/api/guest/shop-orders', false, signedIn(({ db, body }, id) => placeShopOrder(db, id, body)));
