@@ -43,7 +43,7 @@ after(async () => {
 });
 
 test('a company starts with the night theme and no pictures', async () => {
-  assert.deepEqual(await venueTheme('otherbar'), { preset: 'night', accent: '', headline: '', tagline: '', layout: 'list', logo: null, cover: null });
+  assert.deepEqual(await venueTheme('otherbar'), { preset: 'night', accent: '', headline: '', tagline: '', layout: 'list', logo: null, cover: null, promos: [], tileImages: {} });
 });
 
 test('a manager can change the theme and guests see it', async () => {
@@ -87,11 +87,11 @@ test('an SVG upload is refused', async () => {
 });
 
 test('an image over the size limit is refused', async () => {
-  const big = `data:image/png;base64,${Buffer.concat([Buffer.from(PNG.split(',')[1], 'base64'), Buffer.alloc(185 * 1024)]).toString('base64')}`;
+  const big = `data:image/png;base64,${Buffer.concat([Buffer.from(PNG.split(',')[1], 'base64'), Buffer.alloc(365 * 1024)]).toString('base64')}`;
   assert.equal((await call('PUT', '/api/guest-theme/images/cover', { dataUrl: big }, manager)).status, 413);
 });
 
-test('only logo and cover pictures exist', async () => {
+test('unknown picture slots are refused', async () => {
   assert.equal((await call('PUT', '/api/guest-theme/images/banner', { dataUrl: PNG }, manager)).status, 404);
 });
 

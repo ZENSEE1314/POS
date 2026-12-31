@@ -1,6 +1,6 @@
 // Admin sections for the customer app: feature switches and point settings, location details for the app search,
 // guest password resets, events, loyalty rewards and the prize wheel.
-import { t } from './i18n.js';
+import { t, tOr } from './i18n.js';
 import { app, get, post, patch, put, del } from './session.js';
 import { html, fmtDateTime } from './util.js';
 import { formDialog, dataTable, badge, toast, infoDialog, confirmDialog } from './ui.js';
@@ -9,13 +9,15 @@ import { PRESETS, PRESET_IDS, themeVars } from './guest/themes.js';
 const LAYOUTS = ['list', 'grid'];
 /** Longest side after the browser shrinks an upload; keeps files small enough for the server's limit. */
 const IMAGE_EDGE = { logo: 400, cover: 1200 };
+const PROMO_KINDS = ['promo1', 'promo2', 'promo3', 'promo4', 'promo5'];
+const imageEdge = (kind) => IMAGE_EDGE[kind] ?? (kind.startsWith('promo') ? 1200 : 600);
 const JPEG_QUALITY = 0.82;
 const PNG_MIME = 'image/png';
 
 /** Shrinks a picked photo in the browser and returns a data: URL (logos keep transparency as PNG). */
 async function shrinkImage(file, kind) {
   const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, IMAGE_EDGE[kind] / Math.max(bitmap.width, bitmap.height));
+  const scale = Math.min(1, imageEdge(kind) / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
@@ -75,7 +77,7 @@ export function guestAdminSections(reload) {
     await reload();
   };
   const remove = (kind) => async () => {
-    if (!await confirmDialog({ title: t(`ds.remove.${kind}`), message: t('ds.removeAsk'), danger: true, submit: 'common.delete' })) return;
+    if (!await confirmDialog({ title: tOr(`ds.remove.${kind}`, t('common.delete')), message: t('ds.removeAsk'), danger: true, submit: 'common.delete' })) return;
     theme = await del(`/api/guest-theme/images/${kind}`);
     await reload();
   };
@@ -103,10 +105,12 @@ export function guestAdminSections(reload) {
 
   return {
     appDesign: {
-      load: async () => { theme = await get('/api/guest-theme'); return []; },
+      load: async () => { [theme, settings] = await Promise.all([get('/api/guest-theme'), get('/api/guest-settings')]); return []; },
       add: 'ds.edit',
       actions: {
         dsLogo: upload('logo'), dsCover: upload('cover'), dsRemoveLogo: remove('logo'), dsRemoveCover: remove('cover'),
+        ...Object.fromEntries(PROMO_KINDS.flatMap((k) => [[`ds-${k}`, upload(k)], [`ds-rm-${k}`, remove(k)]])),
+        ...Object.fromEntries(HOME_SHORTCUTS.flatMap((id) => [[`ds-tile-${id}`, upload(`tile-${id}`)], [`ds-rm-tile-${id}`, remove(`tile-${id}`)]])),
       },
       view: () => html`<p class="muted">${t('ds.intro')}</p>
         <div class="design">
@@ -128,7 +132,19 @@ export function guestAdminSections(reload) {
             </div>
             <p class="hint">${t('ds.imageHint')}</p>
           </div>
-        </div>`,
+        </div>
+        <h3>${t('ds.promo')}</h3><p class="muted">${t('ds.promoHint')}</p>
+        <div class="row design__buttons">${PROMO_KINDS.map((k, i) => html`<span class="promo-slot">
+          ${theme.promos?.[i] && html`<img src="${theme.promos[i]}" alt="" width="96" height="54" style="object-fit:cover;border-radius:8px">`}
+          <button type="button" class="btn btn--ghost" data-action="ds-${k}">${t(theme.promos?.[i] ? 'ds.changePromo' : 'ds.addPromo', { n: i + 1 })}</button>
+          ${theme.promos?.[i] && html`<button type="button" class="btn btn--ghost btn--danger" data-action="ds-rm-${k}">${t('common.delete')}</button>`}
+        </span>`)}</div>
+        <h3>${t('ds.tileImages')}</h3><p class="muted">${t('ds.tileImagesHint')}</p>
+        <div class="row design__buttons">${(settings?.home?.shortcuts ?? []).map((id) => html`<span class="promo-slot">
+          ${theme.tileImages?.[id] && html`<img src="${theme.tileImages[id]}" alt="" width="54" height="54" style="object-fit:contain;border-radius:8px">`}
+          <button type="button" class="btn btn--ghost" data-action="ds-tile-${id}">${t(`ga.home.${id}`)}</button>
+          ${theme.tileImages?.[id] && html`<button type="button" class="btn btn--ghost btn--danger" data-action="ds-rm-tile-${id}">${t('common.delete')}</button>`}
+        </span>`)}</div>`,
       dialog: () => formDialog({
         title: t('admin.appDesign'), intro: t('ds.intro'),
         fields: [

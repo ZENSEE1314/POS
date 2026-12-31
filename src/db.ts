@@ -828,6 +828,17 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       'ALTER TABLE guest_settings ADD COLUMN IF NOT EXISTS topup_popup BOOLEAN NOT NULL DEFAULT TRUE',
     ],
   },
+  {
+    // Promo package ad images (home carousel) and custom home-button images:
+    // tenant_images.kind was CHECK-constrained to logo/cover only.
+    id: 31,
+    statements: [
+      'ALTER TABLE tenant_images DROP CONSTRAINT IF EXISTS tenant_images_kind_check',
+      `ALTER TABLE tenant_images ADD CONSTRAINT tenant_images_kind_check CHECK (
+         kind IN ('logo','cover','promo1','promo2','promo3','promo4','promo5')
+         OR kind LIKE 'tile-%')`,
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {
