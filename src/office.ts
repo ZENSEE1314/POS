@@ -6,7 +6,7 @@ import { audit, DomainError } from './db.ts';
 import type { Actor, Role } from './auth.ts';
 import { can, hashPin, isTenantWide, require_, whoOf } from './auth.ts';
 import { cleanPhone } from './phone.ts';
-import { ensureReferralCode } from './resellers.ts';
+import { ensureReferralCode, referralForCode } from './resellers.ts';
 
 const JOIN_CODE_LENGTH = 6;
 /** No 0/O/1/I: codes are read out loud and typed on phones. */
@@ -107,7 +107,7 @@ export async function setStaffDepartment(db: Db, actor: Actor, employeeId: numbe
 
 // ---------- joining with a code (public) and join approval ----------
 
-export async function requestJoin(db: Db, b: Record<string, unknown>): Promise<void> {
+export async function requestJoin(db: Db, b: Record<string, unknown>, wechat?: { appId: string; openid: string }): Promise<void> {
   // No company/join code needed: name + ID + PIN, then an admin approves.
   // Legacy clients that still send both codes keep routing to that department.
   const code = text(b.joinCode, JOIN_CODE_LENGTH + 4).toUpperCase().replace(/\s/g, '');
@@ -125,24 +125,38 @@ export async function requestJoin(db: Db, b: Record<string, unknown>): Promise<v
   const pin = typeof b.pin === 'string' ? b.pin : '';
   if (!/^\d+$/.test(pin) || pin.length < MIN_PIN) throw new DomainError(`PIN: at least ${MIN_PIN} digits`, 422);
   const phone = text(b.phone, 20) ? cleanPhone(text(b.phone, 20)) : '';
+  const referralCode = text(b.referralCode ?? b.ref, 20).toUpperCase();
+  const owner = referralCode ? await referralForCode(db, referralCode) : null;
+  if (owner?.employeeId && !d) {
+    const storeId = owner.storeId ?? (await db.one('SELECT id FROM stores WHERE tenant_id = ? AND active ORDER BY id LIMIT 1', [owner.tenantId]))?.id ?? null;
+    d = { id: null, tenant_id: owner.tenantId, store_id: storeId };
+  }
+  if (wechat && await db.one('SELECT 1 AS x FROM employees WHERE wechat_mp_appid = ? AND wechat_mp_openid = ? AND active', [wechat.appId, wechat.openid])) {
+    throw new DomainError('this WeChat is already a staff account, sign in instead', 409);
+  }
   await db.tx(async (t) => {
     // ID-only sign-in means the ID must be unique everywhere, not just in one company.
     const taken = await t.one(`SELECT 1 AS x FROM employees WHERE lower(username) = lower(?)
       UNION SELECT 1 FROM staff_joins WHERE lower(username) = lower(?) AND status = 'pending'`, [username, username]);
     if (taken) throw new DomainError('username already used', 409);
-    const id = await t.insert(`INSERT INTO staff_joins (tenant_id, store_id, department_id, name, username, phone, pin_hash, status, created_at)
-      VALUES (?,?,?,?,?,?,?,'pending',?)`, [d?.tenant_id ?? null, d?.store_id ?? null, d?.id ?? null, name, username, phone, hashPin(pin), Date.now()]);
+    if (wechat && await t.one(`SELECT 1 AS x FROM staff_joins WHERE wechat_mp_appid = ? AND wechat_mp_openid = ? AND status = 'pending'`, [wechat.appId, wechat.openid])) {
+      throw new DomainError('this WeChat already sent a join request, waiting for admin approval', 409);
+    }
+    const id = await t.insert(`INSERT INTO staff_joins (tenant_id, store_id, department_id, name, username, phone, pin_hash, status, created_at,
+        referred_by_employee_id, referred_by_reseller_id, referral_code, wechat_mp_appid, wechat_mp_openid)
+      VALUES (?,?,?,?,?,?,?,'pending',?,?,?,?,?,?)`, [d?.tenant_id ?? null, d?.store_id ?? null, d?.id ?? null, name, username, phone, hashPin(pin), Date.now(),
+      owner?.employeeId ?? null, owner?.resellerId ?? null, referralCode || null, wechat?.appId ?? null, wechat?.openid ?? null]);
     await audit(t, { tenantId: d ? Number(d.tenant_id) : null, storeId: d ? Number(d.store_id) : null, actorId: null }, 'staff.join.request', 'staff_join', id, { name, username });
   });
 }
 
 export async function listJoins(db: Db, actor: Actor) {
   require_(actor, 'admin.write');
-  const rows = await db.all(`SELECT j.id, j.name, j.username, j.phone, j.created_at, j.wechat_mp_openid, d.name AS department, d.default_role, s.name AS store_name
+  const rows = await db.all(`SELECT j.id, j.name, j.username, j.phone, j.created_at, j.referral_code, j.wechat_mp_openid, d.name AS department, d.default_role, s.name AS store_name
     FROM staff_joins j LEFT JOIN departments d ON d.id = j.department_id LEFT JOIN stores s ON s.id = j.store_id
     WHERE j.status = 'pending' AND (j.tenant_id IS NULL OR (j.tenant_id = ? AND (? OR j.store_id = ?))) ORDER BY j.created_at`, [actor.tenantId, ...storeScope(actor)]);
   return rows.map((r) => ({ id: Number(r.id), name: r.name, username: r.username, phone: r.phone, department: r.department,
-    defaultRole: r.default_role ?? 'waiter', wechat: Boolean(r.wechat_mp_openid), storeName: r.store_name ?? '', createdAt: Number(r.created_at) }));
+    defaultRole: r.default_role ?? 'waiter', referralCode: r.referral_code ?? '', wechat: Boolean(r.wechat_mp_openid), storeName: r.store_name ?? '', createdAt: Number(r.created_at) }));
 }
 
 async function pendingJoin(t: Db, actor: Actor, id: number) {
@@ -167,8 +181,8 @@ export async function approveJoin(db: Db, actor: Actor, id: number, b: Record<st
     const storeId = j.store_id ?? actor.storeId;
     let departmentId = j.department_id ?? null;
     if (b.departmentId) departmentId = Number((await ownDepartment(t, actor, Number(b.departmentId))).id);
-    const employeeId = await t.insert(`INSERT INTO employees (tenant_id, store_id, name, role, pin_hash, username, department_id, phone, joined_at, customer_id, wechat_mp_appid, wechat_mp_openid, wechat_mp_bound_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, [actor.tenantId, storeId, j.name, role, j.pin_hash, j.username, departmentId, j.phone, Date.now(), j.customer_id ?? null, j.wechat_mp_appid ?? null, j.wechat_mp_openid ?? null, j.wechat_mp_openid ? Date.now() : null]);
+    const employeeId = await t.insert(`INSERT INTO employees (tenant_id, store_id, name, role, pin_hash, username, department_id, phone, joined_at, customer_id, referred_by_employee_id, wechat_mp_appid, wechat_mp_openid, wechat_mp_bound_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [actor.tenantId, storeId, j.name, role, j.pin_hash, j.username, departmentId, j.phone, Date.now(), j.customer_id ?? null, j.referred_by_employee_id ?? null, j.wechat_mp_appid ?? null, j.wechat_mp_openid ?? null, j.wechat_mp_openid ? Date.now() : null]);
     await t.run("UPDATE staff_joins SET status = 'approved', tenant_id = ?, store_id = ?, department_id = ?, decided_by = ?, decided_at = ?, employee_id = ? WHERE id = ?",
       [actor.tenantId, storeId, departmentId, actor.id, Date.now(), employeeId, id]);
     await ensureReferralCode(t, employeeId);

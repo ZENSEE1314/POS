@@ -38,7 +38,7 @@ const en = {
   'pay.mockPay': 'Pay {amount}', 'pay.badAmount': 'Enter an amount such as 100 or 88.50.', 'pay.unavailable': 'Online payment is not available at this venue yet.',
   'pay.wechatOutside': 'WeChat Pay works best inside WeChat. Outside WeChat you will get a QR code.',
 
-  'login.title': 'Sign in', 'login.why': 'Sign in so the staff know who ordered, and to see your wallet and bookings.',
+  'login.title': 'Sign in', 'login.referralTitle': 'Sign up or log in', 'login.referralWhy': 'A friend invited you. Sign up with WeChat and you are automatically under their referral; already have an account, just log in.', 'login.why': 'Sign in so the staff know who ordered, and to see your wallet and bookings.',
   'login.wechat': 'Continue with WeChat', 'login.alipay': 'Continue with Alipay', 'login.douyin': 'Continue with Douyin', 'login.phone': 'Use phone number',
   'login.none': 'Sign-in is not available at this venue yet.', 'login.or': 'or', 'login.wechatOutside': 'Open this page inside WeChat to use WeChat sign-in.',
   'login.done': 'Signed in.', 'login.failed': 'Sign-in did not complete: {reason}', 'login.cancelled': 'Sign-in was cancelled.',
@@ -169,7 +169,7 @@ const zh = {
   'pay.mockPay': '支付 {amount}', 'pay.badAmount': '请输入金额，例如 100 或 88.50。', 'pay.unavailable': '该门店暂未开通线上支付。',
   'pay.wechatOutside': '请在微信内打开以使用微信支付；在微信外将显示付款二维码。',
 
-  'login.title': '登录', 'login.why': '登录后服务员可确认是谁点的单，您也可以查看储值和预订。',
+  'login.title': '登录', 'login.referralTitle': '注册或登录', 'login.referralWhy': '朋友邀请您。用微信注册会自动记在推荐人名下；已有账号直接登录即可。', 'login.why': '登录后服务员可确认是谁点的单，您也可以查看储值和预订。',
   'login.wechat': '微信登录', 'login.alipay': '支付宝登录', 'login.douyin': '抖音登录', 'login.phone': '手机号登录',
   'login.none': '该门店暂未开通登录。', 'login.or': '或', 'login.wechatOutside': '请在微信中打开本页面以使用微信登录。',
   'login.done': '登录成功。', 'login.failed': '登录未完成：{reason}', 'login.cancelled': '已取消登录。',

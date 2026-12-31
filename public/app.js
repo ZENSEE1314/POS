@@ -94,6 +94,7 @@ function renderLogin(prefill = {}) {
           <input id="pin" name="pin" type="password" inputmode="numeric" required autocomplete="current-password"></div>
         ${MP_BIND_CODE ? html`<p class="form-note">同一微信账号：已有员工输入ID+PIN绑定；新员工点下面申请，管理员批准后自动登录，不用再注册。</p>
         <button type="button" class="btn btn--block" data-action="mpRequest">申请成为员工（等管理员批准）</button>` : ''}
+        ${partnerRef() ? html`<div class="form-note"><strong>推荐链接 · Referral ${partnerRef()}</strong><br>新用户点下面注册，自动记在推荐人名下；已有账号直接登录。<br><button type="button" class="link" data-action="signup">微信注册公司 / Sign up</button> · <button type="button" class="link" data-action="join">员工加入 / Join as staff</button></div>` : ''}
         <p id="login-error" class="form-error" role="alert" hidden></p>
         <button type="submit" class="btn btn--primary btn--block">${t('login.submit')}</button>
       </form>
@@ -167,7 +168,7 @@ const openSignup = () => formDialog({
 
 /** A reseller's link (…?ref=CODE, also kept by the sales website in sessionStorage) fills in the partner code. */
 function partnerRef() {
-  const fromUrl = new URLSearchParams(location.search).get('ref');
+  const fromUrl = new URLSearchParams(location.search).get('ref') || /^\/r\/([A-Za-z0-9]{4,12})\/?$/.exec(location.pathname)?.[1];
   if (fromUrl) writeStore(sessionStorage, PARTNER_REF_KEY, fromUrl.trim());
   return readStore(sessionStorage, PARTNER_REF_KEY);
 }
@@ -329,6 +330,12 @@ function changeLang(el) {
 }
 
 async function boot() {
+  const rq = new URLSearchParams(location.search);
+  const rCode = /^\/r\/([A-Za-z0-9]{4,12})\/?$/.exec(location.pathname)?.[1];
+  if (rCode && rq.get('type') === 'guest' && rq.get('company')) {
+    location.replace(`/g/${encodeURIComponent(rq.get('company'))}?ref=${encodeURIComponent(rCode)}&signup=1`);
+    return;
+  }
   loadLang();
   initOffline();
   document.title = t('app.title');
@@ -344,7 +351,7 @@ async function boot() {
   // Modules changed in Admin: rebuild the tabs (a tab that just disappeared falls back to the first one).
   window.addEventListener(BUSINESS_CHANGED, () => { if (app.actor) renderShell(); });
   delegate(document.body, {
-    click: { mpRequest: async () => { const name = prompt('你的名字 Your name'); if (!name) return; try { await post('/api/mp/staff/request', { code: MP_BIND_CODE, name }); toast('已申请，等管理员批准后重新打开商家后台'); } catch(e){ notifyError(e); } }, lang: changeLang, logout, signup: openSignup, join: () => openJoinDialog(), syncPanel: openSyncPanel, printSettings: openPrintDialog, ...clockActions },
+    click: { mpRequest: async () => { const name = prompt('你的名字 Your name'); if (!name) return; try { await post('/api/mp/staff/request', { code: MP_BIND_CODE, name }); toast('已申请，等管理员批准后重新打开商家后台'); } catch(e){ notifyError(e); } }, lang: changeLang, logout, signup: openSignup, join: () => openJoinDialog(partnerRef() ?? ''), syncPanel: openSyncPanel, printSettings: openPrintDialog, ...clockActions },
     change: { switchStore },
     submit: { login: submitLogin },
   });
@@ -364,7 +371,9 @@ async function boot() {
   if (!app.token) {
     showLogin();
     // "Free trial" on the sales website links here.
-    if (app.config.signupOpen && new URLSearchParams(location.search).has('signup')) openSignup();
+    const q = new URLSearchParams(location.search);
+    if (app.config.signupOpen && (q.has('signup') || q.get('type') === 'company')) openSignup();
+    else if (q.has('join') || q.get('type') === 'staff') openJoinDialog(partnerRef() ?? '');
     return;
   }
   try {

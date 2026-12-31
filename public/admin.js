@@ -85,7 +85,7 @@ export function mountAdmin(root) {
           { label: t('reports.store'), cell: (x) => (x.storeId === null ? t('admin.allStores') : stores.get(x.storeId)?.name ?? (x.storeId === app.actor.storeId ? app.store.name : `#${x.storeId}`)) },
           { label: t('admin.referralCode'), cell: (x) => html`<strong>${x.referralCode || '-'}</strong>${x.referredCompanies ? html`<br><span class="muted">${t('admin.referredCompanies', { n: x.referredCompanies })}</span>` : ''}` },
           { label: t('common.status'), cell: (x) => activeBadge(x.active) },
-          ...(can('hq.write') ? [{ label: t('common.actions'), cell: (x) => html`<div class="row">${btn('toggleStaff', x.id, x.active ? t('admin.deactivate') : t('admin.activate'), x.active ? 'btn--danger' : 'btn--ghost')}${btn('resetPin', x.id, t('admin.resetPin'))}${btn('editReferral', x.id, t('admin.editReferral'))}</div>` }] : [])] });
+          ...(can('hq.write') ? [{ label: t('common.actions'), cell: (x) => html`<div class="row">${btn('toggleStaff', x.id, x.active ? t('admin.deactivate') : t('admin.activate'), x.active ? 'btn--danger' : 'btn--ghost')}${btn('resetPin', x.id, t('admin.resetPin'))}${btn('editReferral', x.id, t('admin.editReferral'))}${btn('copyReferral', x.id, '复制推荐链接')}</div>` }] : [])] });
       },
       dialog: null,
     },
@@ -234,6 +234,13 @@ export function mountAdmin(root) {
     });
   };
 
+  const copyReferral = async (el) => {
+    const s = rowOf(el);
+    const link = `${location.origin}/r/${s.referralCode}`;
+    try { await navigator.clipboard.writeText(link); } catch { /* clipboard blocked: show it */ }
+    await confirmDialog({ title: '推荐链接 Referral link', message: link, submit: 'common.save' });
+  };
+
   setHtml(root, html`<section aria-labelledby="ad-title"><h2 id="ad-title" class="view-title">${t('nav.admin')}</h2>
     <div class="chips" role="group" aria-label="${t('nav.admin')}">${sectionIds.map((id) =>
       html`<button type="button" class="chip" data-action="section" data-id="${id}" aria-pressed="${pressed(id === active)}">${t(SECTION_LABELS[id] ?? `admin.${id}`)}</button>`)}</div>
@@ -261,6 +268,7 @@ export function mountAdmin(root) {
       toggleStaff: staffToggle,
       resetPin,
       editReferral,
+      copyReferral,
       ...printerActions({ rowOf, reload }),
       // Sections may bring their own buttons (App design: upload or remove the logo and cover).
       ...Object.assign({}, ...Object.values(sections).map((s) => s.actions ?? {})),

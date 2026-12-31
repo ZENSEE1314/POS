@@ -45,6 +45,7 @@ import { AlipayProvider } from './payments/alipay.ts';
 import { buildIdentityProviders, buildMiniProgramLogin } from './guest/identity.ts';
 import { buildSms } from './guest/sms.ts';
 import { registerGuestRoutes } from './guest/routes.ts';
+import { resolveReferralLink } from './resellers.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
 /** Admin image uploads (promo ads, button images) arrive as base64 data URLs. */
@@ -256,6 +257,17 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
     if (!signupLimiter.allow(`join:${ip}`)) throw new DomainError('too many attempts from this address, try again later', 429);
     await requestJoin(db, body);
     return { ok: true };
+  });
+  route('GET', '/api/referral/:code', false, ({ db, params, query }) => resolveReferralLink(db, params[0], query.get('company') ?? undefined));
+  route('POST', '/api/mp/join', false, async ({ db, body, ip }) => {
+    if (!miniProgram) throw new DomainError('mini program sign-in is not available yet', 404);
+    if (!signupLimiter.allow(`mp-join:${ip}`)) throw new DomainError('too many attempts from this address, try again later', 429);
+    if (typeof body.code !== 'string' || !body.code || body.code.length > 512) throw new DomainError('code required', 422);
+    let profile;
+    try { profile = await miniProgram.login(body.code); }
+    catch (e) { throw new DomainError('WeChat sign-in failed, please try again', 502); }
+    await requestJoin(db, body, { appId: profile.appId, openid: profile.subject });
+    return { ok: true, pending: true };
   });
   route('POST', '/api/leads', false, async ({ db, body, ip }) => {
     if (!leadLimiter.allow(ip)) throw new DomainError('too many requests from this address, please call us instead', 429);
@@ -508,14 +520,15 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
     // Staff/admin entry (also opened from the WeChat mini program's 商家后台 button): same POS shell,
     // app.js lands on the Admin tab after the normal company/username/PIN login.
     const isAdminPage = pathname === '/admin' || pathname === '/admin/';
-    const rel = isGuestPage ? 'guest/index.html' : isSitePage ? 'site/index.html' : isAdminPage ? 'index.html' : normalize(pathname === '/' ? '/index.html' : pathname).replace(/^([/\\])+/, '');
+    const isReferralPage = /^\/r\/[A-Za-z0-9]{4,12}\/?$/.test(pathname);
+    const rel = isGuestPage ? 'guest/index.html' : isSitePage ? 'site/index.html' : isAdminPage || isReferralPage ? 'index.html' : normalize(pathname === '/' ? '/index.html' : pathname).replace(/^([/\\])+/, '');
     const file = join(PUBLIC_DIR, rel);
     if (!file.startsWith(PUBLIC_DIR) || !existsSync(file) || !statSync(file).isFile()) throw new DomainError('not found', 404);
     // The service worker carries the asset list and a content version, so any changed file changes sw.js and triggers an update.
     const body = rel === 'sw.js'
       ? readFileSync(file, 'utf8').replace('/*BUILD*/ null', JSON.stringify(buildAssetManifest(PUBLIC_DIR)))
       : readFileSync(file);
-    send(res, 200, body, MIME[extname(file)] ?? 'application/octet-stream', { 'Cache-Control': 'no-cache', ...(isGuestPage || isAdminPage ? WEBVIEW_HEADERS : {}) });
+    send(res, 200, body, MIME[extname(file)] ?? 'application/octet-stream', { 'Cache-Control': 'no-cache', ...(isGuestPage || isAdminPage || isReferralPage ? WEBVIEW_HEADERS : {}) });
   };
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {

@@ -63,14 +63,34 @@ export async function resellerIdForCode(db: Db, code: unknown): Promise<number |
 }
 
 /** Sign-up code: a reseller 渠道码, or any staff user's own referral code (credited to that user). */
-export async function referralForCode(db: Db, code: unknown): Promise<{ resellerId: number | null; employeeId: number | null }> {
+export interface ReferralOwner { resellerId: number | null; employeeId: number | null; tenantId?: number; storeId?: number | null; companyCode?: string; companyName?: string; name?: string }
+export async function referralForCode(db: Db, code: unknown): Promise<ReferralOwner> {
   const c = text(code).toUpperCase();
   if (!c) return { resellerId: null, employeeId: null };
-  const r = await db.one('SELECT id FROM resellers WHERE upper(code) = ? AND active', [c]);
-  if (r) return { resellerId: Number(r.id), employeeId: null };
-  const e = await db.one('SELECT id FROM employees WHERE upper(referral_code) = ? AND active', [c]);
-  if (e) return { resellerId: null, employeeId: Number(e.id) };
+  const r = await db.one('SELECT id, name FROM resellers WHERE upper(code) = ? AND active', [c]);
+  if (r) return { resellerId: Number(r.id), employeeId: null, name: r.name };
+  const e = await db.one(`SELECT e.id, e.name, e.tenant_id, e.store_id, t.code AS company_code, t.name AS company_name
+    FROM employees e JOIN tenants t ON t.id = e.tenant_id
+    WHERE upper(e.referral_code) = ? AND e.active AND t.active`, [c]);
+  if (e) return { resellerId: null, employeeId: Number(e.id), tenantId: Number(e.tenant_id), storeId: e.store_id === null ? null : Number(e.store_id), companyCode: e.company_code, companyName: e.company_name, name: e.name };
   throw new DomainError('partner code not found', 422);
+}
+
+/** What a referral link (/r/CODE) points at: a guest invite, a staff user, or a reseller. */
+export async function resolveReferralLink(db: Db, code: unknown, company?: unknown) {
+  const c = text(code).toUpperCase();
+  if (!/^[A-Z0-9]{4,12}$/.test(c)) throw new DomainError('referral code not found', 404);
+  const guest = await db.one('SELECT id FROM customers WHERE ref_code = ?', [c]);
+  if (guest) {
+    const co = text(company, 40).toLowerCase();
+    const t = co ? await db.one('SELECT code, name FROM tenants WHERE lower(code) = ? AND active', [co]) : null;
+    return { kind: 'guest' as const, code: c, company: t?.code ?? co, companyName: t?.name ?? '', name: '' };
+  }
+  try {
+    const owner = await referralForCode(db, c);
+    return { kind: owner.employeeId ? 'staff' as const : 'reseller' as const, code: c,
+      company: owner.companyCode ?? '', companyName: owner.companyName ?? '', name: owner.name ?? '' };
+  } catch { throw new DomainError('referral code not found', 404); }
 }
 
 /** Give a user a referral code if they have none yet (existing users included). */

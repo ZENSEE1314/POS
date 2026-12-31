@@ -179,7 +179,15 @@ export function registerGuestRoutes(route: RouteFn, deps: GuestDeps): void {
       await logEvent(db, 'warn', 'guest.login_failed', `mini program sign-in failed: ${(e as Error).message}`, { ip });
       throw new DomainError('WeChat sign-in failed, please try again', 502);
     }
-    return startSession(db, await signInWithIdentity(db, 'wechat', profile));
+    const customerId = await signInWithIdentity(db, 'wechat', profile);
+    // 微信注册 under a referral link: claim it in the same call, no typed code.
+    let referralApplied = false;
+    const ref = body.referral && typeof body.referral === 'object' ? body.referral : null;
+    if (ref?.company && ref?.code) {
+      try { await claimReferral(db, customerId, ref.company, ref.code); referralApplied = true; }
+      catch { /* own/used/ineligible code: sign-in still succeeds */ }
+    }
+    return { ...(await startSession(db, customerId)), referralApplied };
   });
   route('POST', '/api/guest/mp/handoff', false, signedIn(({ db }, id) => createHandoffCode(db, id)));
   route('POST', '/api/guest/mp/session', false, ({ db, body }) => exchangeHandoffCode(db, body.code));

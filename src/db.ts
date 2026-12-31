@@ -872,6 +872,16 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
          ON staff_joins (wechat_mp_appid, wechat_mp_openid) WHERE status = 'pending' AND wechat_mp_openid IS NOT NULL`,
     ],
   },
+  {
+    // Referral links: staff join under a referrer, admin of that company approves.
+    id: 35,
+    statements: [
+      'ALTER TABLE staff_joins ADD COLUMN IF NOT EXISTS referred_by_employee_id BIGINT',
+      'ALTER TABLE staff_joins ADD COLUMN IF NOT EXISTS referred_by_reseller_id BIGINT',
+      'ALTER TABLE staff_joins ADD COLUMN IF NOT EXISTS referral_code TEXT',
+      'ALTER TABLE employees ADD COLUMN IF NOT EXISTS referred_by_employee_id BIGINT',
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {
