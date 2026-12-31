@@ -16,7 +16,7 @@ const en = {
   'venue.accountSub': 'Wallet balance, stored bottles, bookings', 'venue.scanHint': 'At the venue? Scan the QR code on your table to order.',
   'venue.notFound': 'This venue page does not exist or is closed.',
 
-  'table.at': 'You are at', 'table.tab.menu': 'Menu', 'table.tab.orders': 'My orders', 'table.tab.bill': 'Bill',
+  'table.at': 'You are at', 'table.atRoom': 'Your KTV room', 'table.tab.menu': 'Menu', 'table.tab.orders': 'My orders', 'table.tab.bill': 'Bill',
   'table.notFound': 'This table code is not valid any more. Ask the staff for a new one.',
   'menu.all': 'All', 'menu.soldOut': 'Sold out', 'menu.empty': 'The menu is empty for now.', 'menu.add': 'Add {name}', 'menu.remove': 'Remove one {name}',
   'menu.browseOnly': 'Browsing only. Scan the QR code on your table to order.',
@@ -147,7 +147,7 @@ const zh = {
   'venue.accountSub': '储值余额、存酒、预订', 'venue.scanHint': '已到店？扫描桌上的二维码即可点单。',
   'venue.notFound': '该场所页面不存在或已关闭。',
 
-  'table.at': '您所在的位置', 'table.tab.menu': '点单', 'table.tab.orders': '我的订单', 'table.tab.bill': '账单',
+  'table.at': '您所在的位置', 'table.atRoom': '您所在的包厢', 'table.tab.menu': '点单', 'table.tab.orders': '我的订单', 'table.tab.bill': '账单',
   'table.notFound': '此桌码已失效，请联系服务员获取新的二维码。',
   'menu.all': '全部', 'menu.soldOut': '已售罄', 'menu.empty': '暂无商品。', 'menu.add': '加一份{name}', 'menu.remove': '减一份{name}',
   'menu.browseOnly': '仅浏览。扫描桌上的二维码即可点单。',

@@ -117,7 +117,7 @@ export async function mountTable(root, { token, onTitle }) {
     // The bar slides in once; re-renders on every tap must not replay the animation.
     const barClass = state.barShown ? 'g-cartbar g-cartbar--still' : 'g-cartbar';
     state.barShown = state.tab === 'menu' && n > 0;
-    setHtml(root, html`<div class="g-tableban"><div><span class="g-muted">${t('table.at')}</span><br><strong>${info.table.name}</strong></div>
+    setHtml(root, html`<div class="g-tableban"><div><span class="g-muted">${t(info.table.kind === 'room' ? 'table.atRoom' : 'table.at')}</span><br><strong>${info.table.name}</strong></div>
         <span class="g-muted">${info.store.name}</span></div>
       ${(info.gifts ?? []).map((g) => html`<div class="g-gift" role="status"><strong>🎁 ${t('gift.notice', { table: g.fromTable })}</strong><br>
         <span>${g.items}</span>${g.message && html`<br><span class="g-hint">“${g.message}”</span>`}</div>`)}

@@ -75,8 +75,16 @@ export async function venueInfo(db: Db, company: string) {
   const stores = await db.all(`SELECT name, code, city, address, postal_code AS "postalCode", wifi_ssid AS "wifiSsid", wifi_password AS "wifiPassword"
     FROM stores WHERE tenant_id = ? AND active ORDER BY id`, [t.id]);
   const { type, modules } = await businessOf(db, t.id);
+  // Tables and KTV rooms guests can see (name/kind/status only — never the QR token: scanning the
+  // code on the table/room is what binds the session for ordering and song requests).
+  const spots = modules.tables ? await db.all(
+    `SELECT d.name, d.kind, d.zone, d.capacity, s.code AS "storeCode",
+            EXISTS (SELECT 1 FROM bills b WHERE b.table_id = d.id AND b.status = 'open') AS occupied
+       FROM dining_tables d JOIN stores s ON s.id = d.store_id
+      WHERE s.tenant_id = ? AND s.active AND d.active
+      ORDER BY CASE d.kind WHEN 'room' THEN 0 WHEN 'booth' THEN 1 ELSE 2 END, d.zone, d.name`, [t.id]) : [];
   return {
-    company: { name: t.name, code: t.code }, stores, features: (await guestSettings(db, t.id)).features,
+    company: { name: t.name, code: t.code }, stores, spots, features: (await guestSettings(db, t.id)).features,
     home: (await guestSettings(db, t.id)).home,
     business: type, orderAhead: modules.delivery, bookings: modules.bookings, tables: modules.tables, buddy: modules.drinkingBuddy,
     theme: await themeOf(db, t.id, t.code), news: await guestNews(db, t.id), distribution: await distributionEnabled(db, t.id),
