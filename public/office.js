@@ -130,7 +130,8 @@ function decide(el, reload) {
 
 async function joins(el) {
   [state.joins, state.departments] = await Promise.all([get('/api/joins'), get('/api/departments').catch(() => [])]);
-  setHtml(el, html`<p class="hint">${t('office.joinsHint')}</p>
+  setHtml(el, html`<div class="row"><p class="hint">${t('office.joinsHint')}</p>
+      <button type="button" class="btn btn--small btn--ghost" data-action="refreshJoins">${t('common.refresh')}</button></div>
     <div class="panel">${dataTable({ caption: t('office.joins'), empty: t('office.noJoins'), rows: state.joins, cols: [
       { label: t('office.who'), cell: (j) => html`<strong>${j.name}</strong><br><span class="muted">${j.username} · ${j.phone}</span>` },
       { label: t('office.department'), cell: (j) => html`${j.department}<br><span class="muted">${j.storeName}</span>` },
@@ -275,12 +276,38 @@ export function mountOffice(root) {
   if (!sections.some((s) => s.id === active)) active = sections[0].id;
   setHtml(root, html`<section aria-labelledby="of-title"><h2 id="of-title" class="view-title">${t('nav.office')}</h2>
     <div class="chips" role="group" aria-label="${t('nav.office')}">${sections.map((s) =>
-      html`<button type="button" class="chip" data-action="section" data-id="${s.id}" aria-pressed="${pressed(s.id === active)}">${t(`office.${s.id}`)}</button>`)}</div>
+      html`<button type="button" class="chip" data-action="section" data-id="${s.id}" aria-pressed="${pressed(s.id === active)}">${t(`office.${s.id}`)}${s.id === 'joins' ? html`<span class="chip__count" data-joins-count hidden></span>` : ''}</button>`)}</div>
     <div id="of-body" aria-live="polite">${skeleton(5)}</div></section>`);
   const body = root.querySelector('#of-body');
   const load = (form) => loaders[active](body, form).catch((e) => { setHtml(body, html``); notifyError(e); });
   const reload = () => load();
   load();
+
+  // New staff must appear by themselves: an admin sitting on this page (or another
+  // Office section) should not need a reload to see someone waiting for approval.
+  let joinsSig = null;
+  const paintJoinsBadge = (n) => {
+    const b = root.querySelector('[data-joins-count]');
+    if (!b) return;
+    b.hidden = !n;
+    b.textContent = String(n);
+    b.setAttribute('aria-label', t('office.joinsBadge', { n }));
+  };
+  const pollJoins = async () => {
+    if (!can('admin.write') || document.visibilityState !== 'visible') return;
+    try {
+      const rows = await get('/api/joins');
+      paintJoinsBadge(rows.length);
+      const sig = rows.map((j) => j.id).join(',');
+      if (active === 'joins' && joinsSig !== null && sig !== joinsSig) await load();
+      joinsSig = sig;
+    } catch { /* offline or signed out: the badge keeps its last value */ }
+  };
+  void pollJoins();
+  const joinsTimer = setInterval(pollJoins, 10_000);
+  const onVisible = () => { if (document.visibilityState === 'visible') void pollJoins(); };
+  document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('focus', pollJoins);
 
   const byId = (list, el) => list.find((x) => x.id === Number(el.dataset.id));
   delegate(root, {
@@ -302,12 +329,14 @@ export function mountOffice(root) {
         return load();
       },
       decide: (el) => decide(el, reload),
-      approveJoin: (el) => approveJoin(el, reload),
+      approveJoin: (el) => approveJoin(el, async () => { await reload(); void pollJoins(); }),
+      refreshJoins: async () => { await load(); void pollJoins(); },
       rejectJoin: async (el) => {
         const j = byId(state.joins, el);
         if (!await confirmDialog({ title: t('office.rejectTitle', { name: j.name }), message: t('office.rejectJoinAsk'), submit: 'office.reject', danger: true })) return;
         await post(`/api/joins/${j.id}/reject`);
         await reload();
+        void pollJoins();
       },
       newDepartment: () => formDialog({
         title: t('office.newDepartment'), fields: departmentFields(),
@@ -371,6 +400,11 @@ export function mountOffice(root) {
       },
     },
   });
+  return () => {
+    clearInterval(joinsTimer);
+    document.removeEventListener('visibilitychange', onVisible);
+    window.removeEventListener('focus', pollJoins);
+  };
 }
 
 /** "New staff? Join" on the sign-in screen: name + ID + PIN, no codes; an admin approves. */

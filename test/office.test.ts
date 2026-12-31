@@ -2,6 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import { readFileSync } from 'node:fs';
 import { openDb } from '../src/db.ts';
 import type { Db } from '../src/db.ts';
 import { createApp } from '../src/app.ts';
@@ -187,4 +188,19 @@ test('when a rep leaves, their customers go back to the venue', async () => {
   await call('POST', `/api/approvals/${(await pendingFor('moving city')).id}`, { approve: true }, staff.owner);
   const after = (await call('GET', '/api/customers?q=13655556666', undefined, staff.manager)).json[0];
   assert.deepEqual([c.ownerId !== null, after.ownerId], [true, null]);
+});
+
+test('office joins auto-refresh with a waiting badge, no manual reload', () => {
+  const office = readFileSync(new URL('../public/office.js', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  // Office page polls pending joins, paints the chip badge and reloads the list in place.
+  assert.match(office, /pollJoins/);
+  assert.match(office, /data-joins-count/);
+  assert.match(office, /setInterval\(pollJoins, 10_000\)/);
+  assert.match(office, /visibilitychange/);
+  assert.match(office, /refreshJoins/);
+  // Shell badge on the Office tab so admins on any view notice new staff.
+  assert.match(app, /startJoinsBadge/);
+  assert.match(app, /\.tab\[data-tab=office\]/);
+  assert.match(app, /office\.joinsBadge/);
 });
