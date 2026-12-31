@@ -78,27 +78,68 @@ export async function earnForPayment(t: Db, customerId: number, billId: number, 
   await changePoints(t, tenantId, ref.referrer_id, s.referralPoints, 'referral', `ref:${customerId}:invited`);
 }
 
-/** A new guest at a company enters the code of the friend who invited them. */
-export async function claimReferral(db: Db, customerId: number, company: unknown, code: unknown): Promise<{ ok: true }> {
-  const t0 = await tenantByCode(db, String(company ?? ''));
-  await requireFeature(db, t0.id, 'referral');
+const PROMO_CODE = /^[A-Z0-9]{4,12}$/;
+
+/** A promo/referral code typed at sign-up: a staff/influencer/admin user's editable
+ *  code, a reseller code, or a guest invite code. Blank is fine (direct sign-up). */
+export async function validatePromoCode(db: Db, company: unknown, code: unknown): Promise<void> {
   const clean = typeof code === 'string' ? code.trim().toUpperCase() : '';
-  if (!REF_CODE.test(clean)) throw new DomainError('enter the 8-character invite code', 422);
+  if (!clean) return;
+  if (!PROMO_CODE.test(clean)) throw new DomainError('promo code not found, check it or leave it blank', 422);
+  const found = await db.one(
+    `SELECT 1 AS x FROM employees e JOIN tenants t ON t.id = e.tenant_id
+      WHERE upper(e.referral_code) = ? AND e.active AND t.active
+     UNION ALL SELECT 1 FROM resellers WHERE upper(code) = ? AND active
+     UNION ALL SELECT 1 FROM customers WHERE ref_code = ? LIMIT 1`, [clean, clean, clean]);
+  if (!found) throw new DomainError('promo code not found, check it or leave it blank', 422);
+  void company;
+}
+
+/** A new guest enters a promo/invite code (typed at sign-up, or carried by a referral
+ *  link). Staff/influencer/admin codes credit that user; guest codes credit the guest. */
+export async function claimReferral(db: Db, customerId: number, company: unknown, code: unknown): Promise<{ ok: true; kind: string }> {
+  const clean = typeof code === 'string' ? code.trim().toUpperCase() : '';
+  if (!PROMO_CODE.test(clean)) throw new DomainError('enter the promo / invite code', 422);
   return db.tx(async (t) => {
-    const referrer = await t.one('SELECT id FROM customers WHERE ref_code = ?', [clean]);
-    if (!referrer) throw new DomainError('no guest has that invite code', 404);
-    if (referrer.id === customerId) throw new DomainError('you cannot use your own invite code', 422);
-    if (await t.one('SELECT 1 AS x FROM referrals WHERE tenant_id = ? AND referee_id = ?', [t0.id, customerId])) throw new DomainError('you already used an invite code here', 409);
-    if (await t.one('SELECT 1 AS x FROM referrals WHERE tenant_id = ? AND referee_id = ? AND referrer_id = ?', [t0.id, referrer.id, customerId])) {
+    const employee = await t.one(
+      `SELECT e.id, e.tenant_id, e.customer_id, tc.code AS company_code FROM employees e
+        JOIN tenants tc ON tc.id = e.tenant_id
+        WHERE upper(e.referral_code) = ? AND e.active AND tc.active`, [clean]);
+    const reseller = employee ? null : await t.one('SELECT id FROM resellers WHERE upper(code) = ? AND active', [clean]);
+    const guest = employee || reseller ? null : await t.one('SELECT id FROM customers WHERE ref_code = ?', [clean]);
+    if (!employee && !reseller && !guest) throw new DomainError('promo code not found, check it or leave it blank', 404);
+    // The venue: the page the guest signed up on, else the code owner's company.
+    const companyCode = typeof company === 'string' && company.trim() ? company : employee?.company_code;
+    if (!companyCode) throw new DomainError('open the venue page first, then enter the promo code', 422);
+    const t0 = await tenantByCode(t, String(companyCode));
+    if (employee && Number(employee.tenant_id) !== Number(t0.id)) {
+      throw new DomainError('that promo code belongs to another venue', 422);
+    }
+    await requireFeature(t, t0.id, 'referral');
+    const me = await t.one('SELECT referred_by_employee_id, referred_by_reseller_id FROM customers WHERE id = ?', [customerId]);
+    if (employee?.customer_id === customerId || guest?.id === customerId) throw new DomainError('you cannot use your own promo code', 422);
+    if (me?.referred_by_employee_id || me?.referred_by_reseller_id
+      || await t.one('SELECT 1 AS x FROM referrals WHERE tenant_id = ? AND referee_id = ?', [t0.id, customerId])) {
+      throw new DomainError('you already used a promo / invite code here', 409);
+    }
+    const referrerCustomerId = guest?.id ?? employee?.customer_id ?? null;
+    if (referrerCustomerId && await t.one(
+      'SELECT 1 AS x FROM referrals WHERE tenant_id = ? AND referee_id = ? AND referrer_id = ?', [t0.id, referrerCustomerId, customerId])) {
       throw new DomainError('you invited this guest, so their code does not work for you', 409);
     }
     const paidBefore = await t.one(
       `SELECT 1 AS x FROM payments p JOIN bills b ON b.id = p.bill_id JOIN stores s ON s.id = b.store_id
        WHERE p.customer_id = ? AND s.tenant_id = ? AND p.status = 'paid' LIMIT 1`, [customerId, t0.id]);
-    if (paidBefore) throw new DomainError('invite codes are for guests who have not paid here before', 409);
-    await t.run('INSERT INTO referrals (tenant_id, referee_id, referrer_id, created_at) VALUES (?,?,?,?)', [t0.id, customerId, referrer.id, Date.now()]);
-    await audit(t, { tenantId: t0.id }, 'guest.referral', 'customer', customerId, { referrerId: referrer.id });
-    return { ok: true as const };
+    if (paidBefore) throw new DomainError('promo codes are for guests who have not paid here before', 409);
+    await t.run('UPDATE customers SET referred_by_employee_id = ?, referred_by_reseller_id = ?, promo_code = ? WHERE id = ?',
+      [employee?.id ?? null, reseller?.id ?? null, clean, customerId]);
+    if (referrerCustomerId) {
+      await t.run('INSERT INTO referrals (tenant_id, referee_id, referrer_id, created_at) VALUES (?,?,?,?)',
+        [t0.id, customerId, referrerCustomerId, Date.now()]);
+    }
+    await audit(t, { tenantId: t0.id }, 'guest.referral', 'customer', customerId,
+      { promoCode: clean, employeeId: employee?.id ?? null, resellerId: reseller?.id ?? null, referrerId: referrerCustomerId });
+    return { ok: true as const, kind: employee ? 'staff' : reseller ? 'reseller' : 'guest' };
   });
 }
 
@@ -135,8 +176,8 @@ export async function loyaltyAt(db: Db, customerId: number, company: string) {
   const vouchers = await db.all(
     `SELECT code, title, source, status, created_at AS "createdAt", expires_at AS "expiresAt", used_at AS "usedAt" FROM vouchers
      WHERE tenant_id = ? AND customer_id = ? ORDER BY id DESC LIMIT ?`, [t0.id, customerId, RECENT]);
-  const me = await db.one('SELECT ref_code FROM customers WHERE id = ?', [customerId]);
-  const referredBy = Boolean(await db.one('SELECT 1 AS x FROM referrals WHERE tenant_id = ? AND referee_id = ?', [t0.id, customerId]));
+  const me = await db.one('SELECT ref_code, promo_code FROM customers WHERE id = ?', [customerId]);
+  const referredBy = Boolean(me?.promo_code) || Boolean(await db.one('SELECT 1 AS x FROM referrals WHERE tenant_id = ? AND referee_id = ?', [t0.id, customerId]));
   const invited = (await db.one('SELECT COUNT(*) FILTER (WHERE rewarded_at IS NOT NULL) AS done, COUNT(*) AS n FROM referrals WHERE tenant_id = ? AND referrer_id = ?', [t0.id, customerId]))!;
   return {
     company: { name: t0.name, code: t0.code },

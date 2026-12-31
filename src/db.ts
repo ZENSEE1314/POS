@@ -882,6 +882,18 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       'ALTER TABLE employees ADD COLUMN IF NOT EXISTS referred_by_employee_id BIGINT',
     ],
   },
+  {
+    // Promo code at user sign-up (no referral link needed): the code is a staff/
+    // influencer/admin user's editable referral code (or a reseller code), and the
+    // new guest is credited under that person.
+    id: 36,
+    statements: [
+      'ALTER TABLE customers ADD COLUMN IF NOT EXISTS referred_by_employee_id BIGINT',
+      'ALTER TABLE customers ADD COLUMN IF NOT EXISTS referred_by_reseller_id BIGINT',
+      'ALTER TABLE customers ADD COLUMN IF NOT EXISTS promo_code TEXT',
+      'CREATE INDEX IF NOT EXISTS customers_referred_by_employee ON customers (referred_by_employee_id) WHERE referred_by_employee_id IS NOT NULL',
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {

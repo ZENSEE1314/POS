@@ -35,7 +35,8 @@ async function withGuest(root, load) {
 
 /** /g/<company>?ref=CODE: keep the code until the guest is signed in, then use it once. */
 export function captureReferral(company) {
-  const code = new URLSearchParams(location.search).get('ref');
+  const params = new URLSearchParams(location.search);
+  const code = params.get('ref') || params.get('promo');
   if (!code || !company) return;
   try { localStorage.setItem(REF_KEY, JSON.stringify({ company, code })); } catch { /* no storage: the guest can type the code */ }
   history.replaceState(null, '', location.pathname);
@@ -131,7 +132,7 @@ export async function mountInvite(root, { company }) {
       <h2 class="g-cat">${t('ref.how')}</h2>
       <ol class="g-steps"><li>${t('ref.step1')}</li><li>${t('ref.step2')}</li><li>${t('ref.step3', { n: r.points })}</li></ol>
       <section class="g-card">${r.referredBy ? html`<p class="g-hint">${t('ref.used')}</p>` : html`<form data-refform novalidate>
-        <div class="g-field"><label for="rc">${t('ref.enter')}</label><input id="rc" maxlength="8" autocapitalize="characters" autocomplete="off" placeholder="${t('ref.ph')}"></div>
+        <div class="g-field"><label for="rc">${t('ref.enter')}</label><input id="rc" maxlength="12" autocapitalize="characters" autocomplete="off" placeholder="${t('ref.ph')}"></div>
         <button type="submit" class="g-btn g-btn--block">${t('ref.apply')}</button></form>`}</section>`);
   };
   root.addEventListener('click', async (e) => {

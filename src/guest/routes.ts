@@ -23,7 +23,7 @@ import type { PayTarget } from './venue.ts';
 import { acceptGuestOrder, fulfilGuestOrder, listGuestOrders, pendingGuestOrderCount, rejectGuestOrder, renewTableQr } from './staff.ts';
 import { cancelRequest, createRequest, decideRequest, listGuestRequests, listPets, myRequests, removePet, savePet } from './requests.ts';
 import {
-  checkVoucher, claimReferral, listPrizes, listRewards, loyaltyAt, redeemReward, savePrize, saveReward, spinWheel, useVoucher,
+  checkVoucher, claimReferral, validatePromoCode, listPrizes, listRewards, loyaltyAt, redeemReward, savePrize, saveReward, spinWheel, useVoucher,
 } from './loyalty.ts';
 import { listEvents, saveEvent, upcomingEvents } from './events.ts';
 import { guestSettings, updateGuestSettings } from './settings.ts';
@@ -179,12 +179,15 @@ export function registerGuestRoutes(route: RouteFn, deps: GuestDeps): void {
       await logEvent(db, 'warn', 'guest.login_failed', `mini program sign-in failed: ${(e as Error).message}`, { ip });
       throw new DomainError('WeChat sign-in failed, please try again', 502);
     }
-    const customerId = await signInWithIdentity(db, 'wechat', profile);
-    // 微信注册 under a referral link: claim it in the same call, no typed code.
-    let referralApplied = false;
+    // Promo code typed at sign-up (no referral link), or a referral link's code.
     const ref = body.referral && typeof body.referral === 'object' ? body.referral : null;
-    if (ref?.company && ref?.code) {
-      try { await claimReferral(db, customerId, ref.company, ref.code); referralApplied = true; }
+    const promoCode = body.promoCode ?? ref?.code;
+    const promoCompany = body.company ?? ref?.company;
+    if (promoCode) await validatePromoCode(db, promoCompany, promoCode);
+    const customerId = await signInWithIdentity(db, 'wechat', profile);
+    let referralApplied = false;
+    if (promoCode) {
+      try { await claimReferral(db, customerId, promoCompany, promoCode); referralApplied = true; }
       catch { /* own/used/ineligible code: sign-in still succeeds */ }
     }
     return { ...(await startSession(db, customerId)), referralApplied };
@@ -210,9 +213,16 @@ export function registerGuestRoutes(route: RouteFn, deps: GuestDeps): void {
   });
 
   // ---- phone + password (no SMS) ----
-  route('POST', '/api/guest/register', false, ({ db, body, ip }) => {
+  route('POST', '/api/guest/register', false, async ({ db, body, ip }) => {
     if (!registerLimiter.allow(ip)) throw new DomainError('too many attempts, try again later', 429);
-    return registerWithPassword(db, body.phone, body.password, body.name);
+    if (body.promoCode) await validatePromoCode(db, body.company, body.promoCode);
+    const made = await registerWithPassword(db, body.phone, body.password, body.name);
+    let referralApplied = false;
+    if (body.promoCode) {
+      try { await claimReferral(db, made.customer.id, body.company, body.promoCode); referralApplied = true; }
+      catch { /* own/used/ineligible code: the account still works */ }
+    }
+    return { ...made, referralApplied };
   });
   // Same per-phone guess budget as SMS codes, so rotating IPs does not help guess one account's password.
   route('POST', '/api/guest/login/password', false, ({ db, body, ip }) => {
