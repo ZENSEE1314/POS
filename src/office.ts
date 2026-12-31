@@ -138,11 +138,11 @@ export async function requestJoin(db: Db, b: Record<string, unknown>): Promise<v
 
 export async function listJoins(db: Db, actor: Actor) {
   require_(actor, 'admin.write');
-  const rows = await db.all(`SELECT j.id, j.name, j.username, j.phone, j.created_at, d.name AS department, d.default_role, s.name AS store_name
+  const rows = await db.all(`SELECT j.id, j.name, j.username, j.phone, j.created_at, j.wechat_mp_openid, d.name AS department, d.default_role, s.name AS store_name
     FROM staff_joins j LEFT JOIN departments d ON d.id = j.department_id LEFT JOIN stores s ON s.id = j.store_id
     WHERE j.status = 'pending' AND (j.tenant_id IS NULL OR (j.tenant_id = ? AND (? OR j.store_id = ?))) ORDER BY j.created_at`, [actor.tenantId, ...storeScope(actor)]);
   return rows.map((r) => ({ id: Number(r.id), name: r.name, username: r.username, phone: r.phone, department: r.department,
-    defaultRole: r.default_role ?? 'waiter', storeName: r.store_name ?? '', createdAt: Number(r.created_at) }));
+    defaultRole: r.default_role ?? 'waiter', wechat: Boolean(r.wechat_mp_openid), storeName: r.store_name ?? '', createdAt: Number(r.created_at) }));
 }
 
 async function pendingJoin(t: Db, actor: Actor, id: number) {
@@ -167,8 +167,8 @@ export async function approveJoin(db: Db, actor: Actor, id: number, b: Record<st
     const storeId = j.store_id ?? actor.storeId;
     let departmentId = j.department_id ?? null;
     if (b.departmentId) departmentId = Number((await ownDepartment(t, actor, Number(b.departmentId))).id);
-    const employeeId = await t.insert(`INSERT INTO employees (tenant_id, store_id, name, role, pin_hash, username, department_id, phone, joined_at)
-      VALUES (?,?,?,?,?,?,?,?,?)`, [actor.tenantId, storeId, j.name, role, j.pin_hash, j.username, departmentId, j.phone, Date.now()]);
+    const employeeId = await t.insert(`INSERT INTO employees (tenant_id, store_id, name, role, pin_hash, username, department_id, phone, joined_at, customer_id, wechat_mp_appid, wechat_mp_openid, wechat_mp_bound_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, [actor.tenantId, storeId, j.name, role, j.pin_hash, j.username, departmentId, j.phone, Date.now(), j.customer_id ?? null, j.wechat_mp_appid ?? null, j.wechat_mp_openid ?? null, j.wechat_mp_openid ? Date.now() : null]);
     await t.run("UPDATE staff_joins SET status = 'approved', tenant_id = ?, store_id = ?, department_id = ?, decided_by = ?, decided_at = ?, employee_id = ? WHERE id = ?",
       [actor.tenantId, storeId, departmentId, actor.id, Date.now(), employeeId, id]);
     await ensureReferralCode(t, employeeId);

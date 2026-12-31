@@ -859,6 +859,19 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       'ALTER TABLE staff_joins ALTER COLUMN department_id DROP NOT NULL',
     ],
   },
+  {
+    // One WeChat identity for guest + staff: employee links to the same customer
+    // account; a staff request carries that identity, admin approval grants role.
+    id: 34,
+    statements: [
+      'ALTER TABLE employees ADD COLUMN IF NOT EXISTS customer_id BIGINT REFERENCES customers(id)',
+      'ALTER TABLE staff_joins ADD COLUMN IF NOT EXISTS customer_id BIGINT REFERENCES customers(id)',
+      'ALTER TABLE staff_joins ADD COLUMN IF NOT EXISTS wechat_mp_appid TEXT',
+      'ALTER TABLE staff_joins ADD COLUMN IF NOT EXISTS wechat_mp_openid TEXT',
+      `CREATE UNIQUE INDEX IF NOT EXISTS staff_joins_wechat_pending_uq
+         ON staff_joins (wechat_mp_appid, wechat_mp_openid) WHERE status = 'pending' AND wechat_mp_openid IS NOT NULL`,
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {
