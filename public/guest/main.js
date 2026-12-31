@@ -21,7 +21,7 @@ import { mountBooking } from './account.js';
 import { captureReferral, claimPendingReferral, mountEvents, mountInvite, mountPets, mountRewards, mountSpin, mountSupport } from './extras.js';
 import { mountGames } from './games.js';
 import { mountShopOrder } from './shop.js';
-import { mountActivity, mountBottles, mountDashboard, mountHistory, mountMe, mountSongs, mountWallet, pickedStore, rememberStore } from './dashboard.js';
+import { mountActivity, mountBottles, mountDashboard, mountHistory, mountMe, mountMore, mountSongs, mountWallet, pickedStore, rememberStore } from './dashboard.js';
 import { applyTheme } from './themes.js';
 import { mountQueue } from './queue.js';
 import { mountBuddy } from './buddy.js';
@@ -76,23 +76,19 @@ async function venue(company) {
 }
 
 /**
- * Bottom menu bar for a venue: Home, Order (or Menu), Rewards (or Games), History, Me, keeping only what the venue has
- * switched on. `store` is the location Order opens at.
+ * Bottom menu bar, INS.LIVE style: 首页 / 点单 / 会员 / 我的. `store` is the location 点单 opens at;
+ * 会员 opens rewards when loyalty is on, else the member wallet.
  */
 function tabsFor(v, store = pickedStore(v)) {
   const company = enc(v.company.code);
   const f = v.features ?? {};
   const at = store && `/g/${company}/${enc(store.code)}`;
-  const optional = [
-    store && (v.orderAhead ? { href: `${at}/order`, icon: 'bag', label: t('db.order') } : { href: `${at}/menu`, icon: 'menu', label: t('db.menu') }),
-    f.loyalty ? { href: `/g/${company}/rewards`, icon: 'gift', label: t('venue.rewards') } : f.games && { href: `/g/${company}/games`, icon: 'dice', label: t('nav.games') },
-    { href: `/g/${company}/history`, icon: 'clock', label: t('db.history') },
-  ].filter(Boolean);
   return [
     { href: `/g/${company}`, icon: 'home', label: t('nav.home') },
-    ...optional.slice(0, MAX_TABS - 2),
+    store && { href: v.orderAhead ? `${at}/order` : `${at}/menu`, icon: 'menu', label: t('nav.order') },
+    { href: f.loyalty ? `/g/${company}/rewards` : `/g/${company}/wallet`, icon: 'gift', label: t('nav.member') },
     { href: `/g/${company}/me`, icon: 'user', label: t('nav.account') },
-  ];
+  ].filter(Boolean).slice(0, MAX_TABS);
 }
 
 const tabBar = (tabs) => html`<nav class="g-tabbar" aria-label="${t('nav.label')}">${tabs.map((tab) =>
@@ -239,13 +235,14 @@ async function route() {
   try {
     if (!company) { landing(root, new URLSearchParams(location.search).get('book') === '1'); return; }
     setHtml(root, skeleton(4));
-    if (second === undefined || second === 'account' || second === 'book' || EXTRAS[second]) {
+    if (second === undefined || second === 'account' || second === 'book' || second === 'more' || EXTRAS[second]) {
       const v = await venue(company);
       useVenue(v, { title: v.company.name, subtitle: '', company: v.company.code, nav: tabsFor(v) });
       root = frame();
       void claimPendingReferral(v.company.code);
       if (v.distribution) void joinPendingDistributor(v.company.code);
-      if (second === 'book') await mountBooking(root, { company: v.company.code, store: pickedStore(v)?.code ?? '', stores: v.stores, navigate });
+      if (second === 'more') mountMore(root, v, pickedStore(v));
+      else if (second === 'book') await mountBooking(root, { company: v.company.code, store: pickedStore(v)?.code ?? '', stores: v.stores, navigate });
       else if (EXTRAS[second]) {
         const stop = await EXTRAS[second](root, { company: v.company.code, stores: v.stores, features: v.features ?? {}, navigate });
         if (typeof stop === 'function') cleanup = stop;

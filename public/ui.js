@@ -89,7 +89,7 @@ function fieldHtml(f) {
   }
   if (f.type === 'checks') {
     return html`<fieldset class="field"><legend>${f.label}</legend><div class="checks">${f.options.map((o) =>
-      html`<label class="check"><input type="checkbox" name="${f.name}" value="${o.value}"><span>${o.label}</span></label>`)}</div></fieldset>`;
+      html`<label class="check"><input type="checkbox" name="${f.name}" value="${o.value}" ${(f.value ?? []).includes(o.value) ? 'checked' : ''}><span>${o.label}</span></label>`)}</div>${f.hint && html`<p class="hint">${f.hint}</p>`}</fieldset>`;
   }
   return html`<div class="field"><label for="${id}">${f.label}</label>${inputHtml(f, id)}${f.hint && html`<p class="hint">${f.hint}</p>`}</div>`;
 }
