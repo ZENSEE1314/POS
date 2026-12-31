@@ -32,6 +32,7 @@ export function crmSection(reload) {
           { label: t('admin.name'), cell: (c) => (c.avatarUrl ? html`<img src="${c.avatarUrl}" alt="" style="width:28px;height:28px;border-radius:50%;object-fit:cover;vertical-align:middle"> ${c.name || '-'}` : c.name || '-') },
           { label: t('crm.phone'), cell: (c) => c.phone || '-' },
           { label: t('crm.email'), cell: (c) => (c.email ? html`${c.email}${c.emailVerifiedAt ? ' ✓' : ''}` : '-') },
+          { label: '生日/性别/地区', cell: (c) => [c.dob, c.gender === 'male' ? '男' : c.gender === 'female' ? '女' : c.gender, c.region, c.language].filter(Boolean).join(' · ') || '-' },
           { label: t('crm.wechatId'), cell: (c) => html`<span class="muted">${c.wechatId || '-'}</span>` },
           { label: t('crm.consent'), cell: (c) => `${t('crm.channel.wechat')} ${consentMark(c.consentWechat)} · SMS ${consentMark(c.consentSms)} · ${t('crm.email')} ${consentMark(c.consentEmail)}` },
           { label: t('crm.lastSeen'), cell: (c) => fmtDateTime(c.lastSeenAt) },
