@@ -1,5 +1,7 @@
 // Customer app entry: boots the session and routes /g/... addresses to screens.
 //   /g/                              enter a venue code
+//   /g/?book=1                       pick a venue, then straight to booking (mini program 预订 button)
+//   /g/<company>/book                book a table at the chosen location
 //   /g/<company>                     member dashboard (points, wallet, quick actions, recent activity)
 //   /g/<company>/me                  profile and settings (/account is the old address)
 //   /g/<company>/wallet|history|activity|songs|invite      member pages
@@ -128,23 +130,23 @@ const setHeader = (h) => {
 
 const SEARCH_DELAY_MS = 250;
 
-const placeCard = (e) => {
+const placeCard = (e, book = false) => {
   const cities = [...new Set(e.stores.map((s) => s.city).filter(Boolean))];
   const kindAndCity = [tOr(`biz.${e.company.business}`, ''), ...cities].filter(Boolean).join(' · ');
   const detail = e.stores.length === 1 ? e.stores[0].address : t('dir.locations', { n: e.stores.length });
-  return html`<a class="g-tile g-tile--place" href="/g/${enc(e.company.code)}" data-link>
+  return html`<a class="g-tile g-tile--place" href="/g/${enc(e.company.code)}${book ? '/book' : ''}" data-link>
     ${e.company.logo ? html`<img class="g-tile__logo" src="${e.company.logo}" alt="" width="48" height="48" loading="lazy">` : html`<span class="g-tile__mark">${icon('store')}</span>`}
     <span class="g-tile__text"><strong>${e.company.name}</strong>
       <span>${kindAndCity}${kindAndCity && detail && html`<br>`}${detail}</span></span>${icon('chevron', 'g-tile__chevron')}</a>`;
 };
 
 /** Every listed business on the platform in one place: search by name, city or address, plus the guest's own places. */
-function landing(root) {
+function landing(root, book = false) {
   let city = '';
   let timer = null;
   let seq = 0;
   setHtml(root, html`<section class="g-hero"><p class="g-hero__eyebrow">${t('landing.eyebrow')}</p>
-      <h1 class="g-hero__title">${t('dir.title')}</h1><p class="g-hero__text">${t('dir.text')}</p></section>
+      <h1 class="g-hero__title">${book ? t('book.title') : t('dir.title')}</h1><p class="g-hero__text">${book ? t('venue.bookSub') : t('dir.text')}</p></section>
     <form class="g-search" role="search" novalidate><label class="sr-only" for="q">${t('dir.search')}</label>
       ${icon('search', 'g-search__icon')}<input id="q" name="q" type="search" placeholder="${t('dir.placeholder')}" autocomplete="off" enterkeyhint="search"></form>
     <div data-cities></div><div data-mine></div><h2 class="g-cat" data-results-title>${t('dir.all')}</h2>
@@ -166,7 +168,7 @@ function landing(root) {
       const r = await get(`/api/guest/directory?q=${enc(input.value.trim())}&city=${enc(city)}`);
       if (mine !== seq) return;
       renderCities(r.cities);
-      setHtml(resultsEl, r.results.length ? html`${r.results.map(placeCard)}` : html`<p class="g-empty">${t('dir.none')}</p>`);
+      setHtml(resultsEl, r.results.length ? html`${r.results.map((e) => placeCard(e, book))}` : html`<p class="g-empty">${t('dir.none')}</p>`);
     } catch (e) {
       if (mine === seq) setHtml(resultsEl, html`<p class="g-empty">${e.message}</p>`);
     }
@@ -184,7 +186,7 @@ function landing(root) {
   if (session.customer) {
     get('/api/guest/me/places').then((places) => {
       if (!places.length) return;
-      setHtml(root.querySelector('[data-mine]'), html`<h2 class="g-cat">${t('dir.mine')}</h2><div class="g-actions">${places.map(placeCard)}</div>`);
+      setHtml(root.querySelector('[data-mine]'), html`<h2 class="g-cat">${t('dir.mine')}</h2><div class="g-actions">${places.map((e) => placeCard(e, book))}</div>`);
     }).catch(() => { /* the search still works without "my places" */ });
   }
 }
@@ -235,15 +237,16 @@ async function route() {
   if (!company) applyTheme(null);
   let root = frame();
   try {
-    if (!company) { landing(root); return; }
+    if (!company) { landing(root, new URLSearchParams(location.search).get('book') === '1'); return; }
     setHtml(root, skeleton(4));
-    if (second === undefined || second === 'account' || EXTRAS[second]) {
+    if (second === undefined || second === 'account' || second === 'book' || EXTRAS[second]) {
       const v = await venue(company);
       useVenue(v, { title: v.company.name, subtitle: '', company: v.company.code, nav: tabsFor(v) });
       root = frame();
       void claimPendingReferral(v.company.code);
       if (v.distribution) void joinPendingDistributor(v.company.code);
-      if (EXTRAS[second]) {
+      if (second === 'book') await mountBooking(root, { company: v.company.code, store: pickedStore(v)?.code ?? '', stores: v.stores, navigate });
+      else if (EXTRAS[second]) {
         const stop = await EXTRAS[second](root, { company: v.company.code, stores: v.stores, features: v.features ?? {}, navigate });
         if (typeof stop === 'function') cleanup = stop;
       }
