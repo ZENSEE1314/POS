@@ -27,6 +27,7 @@ import { mountQueue } from './queue.js';
 import { mountBuddy } from './buddy.js';
 import { captureDistributor, joinPendingDistributor, mountDistribution } from './distribution.js';
 import { icon } from './icons.js';
+import { startAutoRefresh, keepScroll } from '../auto-refresh.js';
 
 /** Venue-wide screens; these words are never store codes. */
 const EXTRAS = {
@@ -321,5 +322,17 @@ async function boot() {
     if (await signIn(true)) await claimPendingReferral(parts()[0]);
   }
 }
+
+// Every guest screen auto-refreshes (home/promo/spots, songs, wallet, orders,
+// buddy, bookings…); table + queue already poll their own orders/bill/songs,
+// and games/spin/order keep in-progress state, so those are left alone.
+const GUEST_REFRESH_MS = 20_000;
+const SELF_POLLING_PATHS = new Set(['queue', 'games', 'spin']);
+startAutoRefresh(() => {
+  const [, second, third] = parts();
+  if (third === 't' || third === 'order' || SELF_POLLING_PATHS.has(second)) return;
+  venueCache.clear();
+  keepScroll(() => { void (async () => { if (session.customer) await loadCustomer(); await route(); })(); });
+}, GUEST_REFRESH_MS);
 
 boot();
