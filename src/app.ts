@@ -51,6 +51,8 @@ import { resolveReferralLink } from './resellers.ts';
 const MAX_BODY_BYTES = 256 * 1024;
 /** Admin image uploads (promo ads, button images) arrive as base64 data URLs. */
 const MAX_IMAGE_BODY_BYTES = 768 * 1024;
+/** Avatar data URLs: 1.2MB image -> ~1.6MB base64 JSON. */
+const MAX_AVATAR_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_TOPUP_FEN = 1_000_000_000;
 const PUBLIC_DIR = join(import.meta.dirname, '..', 'public');
 const MIME: Record<string, string> = {
@@ -91,7 +93,7 @@ type Handler = (ctx: { db: Db; actor: Actor; token: string; params: string[]; bo
 interface Route { method: string; pattern: RegExp; auth: boolean; key: string; handler: Handler }
 
 async function readRaw(req: IncomingMessage): Promise<string> {
-  const max = req.url?.startsWith('/api/guest-theme/images/') || req.url?.startsWith('/api/guest/me/avatar') ? MAX_IMAGE_BODY_BYTES : MAX_BODY_BYTES;
+  const max = req.url?.startsWith('/api/guest/me/avatar') ? MAX_AVATAR_BODY_BYTES : req.url?.startsWith('/api/guest-theme/images/') ? MAX_IMAGE_BODY_BYTES : MAX_BODY_BYTES;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
