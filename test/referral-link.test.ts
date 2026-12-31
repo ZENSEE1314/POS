@@ -30,7 +30,14 @@ test('referral link: resolve, guest WeChat signup claims, staff WeChat join unde
   const resolved = await call('GET', `/api/referral/${staffCode}`);
   assert.deepEqual([resolved.status, resolved.json?.kind, resolved.json?.company], [200, 'staff', 'doloruu'], resolved.text);
   assert.equal((await call('GET', '/api/referral/NOPE1234')).status, 404);
-  assert.equal((await fetch(`${base}/r/${staffCode}`)).status, 200);
+  const landing = await fetch(`${base}/r/${staffCode}`);
+  assert.equal(landing.status, 200);
+  const landingHtml = await landing.text();
+  // Shell assets must be absolute: relative src would resolve to /r/app.js (404, blank page).
+  assert.match(landingHtml, /src="\/app\.js"/);
+  assert.doesNotMatch(landingHtml, /src="app\.js"/);
+  assert.match(landingHtml, /href="\/app\.css"/);
+  assert.equal((await fetch(`${base}/app.js`)).status, 200);
 
   // guest invite code resolves as guest; WeChat signup with it auto-claims
   const friend = (await call('POST', '/api/guest/mp/login', { code: 'ref-friend' })).json;
