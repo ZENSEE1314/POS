@@ -18,7 +18,12 @@ function pathFromScan(scanned, baseUrl) {
 /** Only same-app customer pages are opened in the web-view. */
 function isAppPath(path) {
   const [p] = String(path || '').split('?');
-  return APP_PATH.test(p);
+  return APP_PATH.test(p) || p === '/admin' || p === '/admin/';
+}
+
+/** Staff/admin entry: POS shell at /admin, normal company/username/PIN login, lands on Admin. */
+function adminPath() {
+  return '/admin';
 }
 
 function homePath(company) {
@@ -38,4 +43,4 @@ function withPaid(back, outTradeNo) {
   return `${back}?paid=${encodeURIComponent(outTradeNo)}`;
 }
 
-module.exports = { pathFromScan, isAppPath, homePath, mePath, isPayPath, withPaid };
+module.exports = { pathFromScan, isAppPath, homePath, mePath, adminPath, isPayPath, withPaid };
