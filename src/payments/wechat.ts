@@ -15,6 +15,8 @@ export interface WechatConfig {
 const NATIVE_PATH = '/v3/pay/transactions/native';
 const JSAPI_PATH = '/v3/pay/transactions/jsapi';
 const AUTH_SCHEME = 'WECHATPAY2-SHA256-RSA2048';
+/** Callback timestamps further than this from server time are rejected as replays. */
+const NOTIFY_MAX_SKEW_SEC = 300;
 
 /** WeChat Pay APIv3 Native (scan-to-pay) payments. */
 export class WechatProvider implements PayProvider {
@@ -88,11 +90,22 @@ export class WechatProvider implements PayProvider {
     const nonce = headers['wechatpay-nonce'];
     const signature = headers['wechatpay-signature'];
     if (!timestamp || !nonce || !signature) throw new Error('missing wechatpay signature headers');
+    // Replay window (WeChat's documented 5 minutes): a captured callback must not stay valid
+    // forever. Idempotency already stops double-crediting; this stops stale replays outright.
+    const tsSec = Number(timestamp);
+    if (!Number.isFinite(tsSec) || Math.abs(Date.now() / 1000 - tsSec) > NOTIFY_MAX_SKEW_SEC) {
+      throw new Error('stale wechatpay timestamp');
+    }
     const ok = createVerify('RSA-SHA256').update(`${timestamp}\n${nonce}\n${rawBody}\n`).verify(this.cfg.platformPublicKeyPem, signature, 'base64');
     if (!ok) throw new Error('bad wechatpay signature');
 
     const envelope = JSON.parse(rawBody);
     const plain = decryptResource(this.cfg.apiV3Key, envelope.resource);
+    // The decrypted order must be ours: same merchant, CNY (the only currency we charge in).
+    // appid is deliberately not pinned here: mini-program JSAPI orders carry the mini
+    // program's appid, which may differ from the configured pay appid.
+    if (plain.mchid !== this.cfg.mchId) throw new Error('wechatpay mchid mismatch');
+    if (plain.amount?.currency && plain.amount.currency !== 'CNY') throw new Error('wechatpay currency mismatch');
     return {
       outTradeNo: plain.out_trade_no,
       amountFen: plain.amount.total,

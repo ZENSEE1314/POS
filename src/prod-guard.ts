@@ -14,6 +14,16 @@ export function productionViolations(env: NodeJS.ProcessEnv): string[] {
   if (env.SEED_DEMO === '1') problems.push('SEED_DEMO=1 (demo company with published PINs)');
   if (env.MOCK_PAY_SECRET === DEFAULT_MOCK_SECRET) problems.push(`MOCK_PAY_SECRET is the default "${DEFAULT_MOCK_SECRET}"`);
   else if (isMock && !env.MOCK_PAY_SECRET) problems.push('MOCK_PAY_SECRET is unset while PAY_MODE=mock');
+  // A lost DATABASE_URL must fail closed: silently falling back to embedded PGlite would serve an
+  // empty database (no tenants, no bills) instead of the real one. Production is Postgres-only.
+  if (!/^postgres(ql)?:\/\//.test(env.DATABASE_URL ?? '')) {
+    problems.push('DATABASE_URL is unset or not a postgres:// URL (embedded PGlite is dev only)');
+  }
+  // OAuth callbacks, payment notify URLs and the Secure flag on the guest auth cookie all derive
+  // from PUBLIC_BASE_URL; an http:// value in production breaks them and downgrades the cookie.
+  if (env.PUBLIC_BASE_URL && !env.PUBLIC_BASE_URL.startsWith('https://')) {
+    problems.push('PUBLIC_BASE_URL is not https://');
+  }
   return problems;
 }
 
