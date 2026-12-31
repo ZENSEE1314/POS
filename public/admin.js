@@ -83,7 +83,7 @@ export function mountAdmin(root) {
           { label: t('admin.name'), cell: (x) => x.name }, { label: t('login.username'), cell: (x) => x.username },
           { label: t('reports.role'), cell: (x) => tOr(`role.${x.role}`, x.role) },
           { label: t('reports.store'), cell: (x) => (x.storeId === null ? t('admin.allStores') : stores.get(x.storeId)?.name ?? (x.storeId === app.actor.storeId ? app.store.name : `#${x.storeId}`)) },
-          { label: t('admin.referralCode'), cell: (x) => html`<strong>${x.referralCode || '-'}</strong>${x.referredCompanies ? html`<br><span class="muted">${t('admin.referredCompanies', { n: x.referredCompanies })}</span>` : ''}` },
+          { label: t('admin.referralCode'), cell: (x) => html`<strong>${x.referralCode || '-'}</strong>${x.referredUsers ? html`<br><span class="muted">${t('admin.referredUsers', { n: x.referredUsers })}</span>` : ''}${x.referredCompanies ? html`<br><span class="muted">${t('admin.referredCompanies', { n: x.referredCompanies })}</span>` : ''}` },
           { label: t('common.status'), cell: (x) => activeBadge(x.active) },
           ...(can('hq.write') ? [{ label: t('common.actions'), cell: (x) => html`<div class="row">${btn('toggleStaff', x.id, x.active ? t('admin.deactivate') : t('admin.activate'), x.active ? 'btn--danger' : 'btn--ghost')}${btn('resetPin', x.id, t('admin.resetPin'))}${btn('editReferral', x.id, t('admin.editReferral'))}${btn('copyReferral', x.id, '复制推荐链接')}</div>` }] : [])] });
       },

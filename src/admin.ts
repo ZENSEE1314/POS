@@ -179,12 +179,13 @@ export async function listStaff(db: Db, actor: Actor) {
   const rows = await db.all(
     `SELECT e.id, e.username, e.name, e.role, e.store_id AS "storeId", e.active, e.department_id AS "departmentId", e.phone,
        e.referral_code AS "referralCode",
-       (SELECT COUNT(*) FROM tenants t WHERE t.referred_by_employee_id = e.id) AS "referredCompanies"
+       (SELECT COUNT(*) FROM tenants t WHERE t.referred_by_employee_id = e.id) AS "referredCompanies",
+       (SELECT COUNT(*) FROM customers c WHERE c.referred_by_employee_id = e.id) AS "referredUsers"
      FROM employees e
      WHERE e.tenant_id = ? AND (e.store_id = ? OR e.store_id IS NULL OR ?) ORDER BY e.id`, [actor.tenantId, actor.storeId, actor.role === 'owner']);
   // Every user has their own referral code: fill in anyone created before this existed.
   for (const r of rows) if (!r.referralCode) r.referralCode = await ensureReferralCode(db, Number(r.id));
-  return rows.map((r) => ({ ...r, referredCompanies: Number(r.referredCompanies) }));
+  return rows.map((r) => ({ ...r, referredCompanies: Number(r.referredCompanies), referredUsers: Number(r.referredUsers ?? 0) }));
 }
 
 export async function updateStaff(db: Db, actor: Actor, id: number, b: { active?: boolean; pin?: string; name?: string; role?: Role; referralCode?: string }): Promise<void> {
@@ -202,6 +203,7 @@ export async function updateStaff(db: Db, actor: Actor, id: number, b: { active?
     if (!REFERRAL_CODE_PATTERN.test(referralCode)) throw new DomainError('referral code: 4-12 letters or digits', 422);
     if (await db.one('SELECT 1 AS x FROM employees WHERE upper(referral_code) = ? AND id <> ?', [referralCode, id])) throw new DomainError('that referral code is already used by another user', 409);
     if (await db.one('SELECT 1 AS x FROM resellers WHERE upper(code) = ?', [referralCode])) throw new DomainError('that code is already used by a reseller', 409);
+    if (await db.one('SELECT 1 AS x FROM customers WHERE ref_code = ?', [referralCode])) throw new DomainError('that code is already used by a guest', 409);
   }
   const active = b.active === undefined ? e.active : flag(b.active, 'active');
   const name = b.name === undefined ? e.name : text(b.name, 'name');

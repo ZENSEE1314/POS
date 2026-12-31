@@ -146,7 +146,7 @@ function passwordForm(root, onDone) {
       button.disabled = true;
       try {
         let r;
-        if (isRegister) r = await post('/api/guest/register', { phone: f.phone.value, password: f.password.value, name: f.name.value });
+        if (isRegister) r = await post('/api/guest/register', { phone: f.phone.value, password: f.password.value, name: f.name.value, promoCode: promoValue(), company: promoCompany() });
         else if (isReset) r = await post('/api/guest/password/reset', { phone: f.phone.value, code: f.code.value.trim(), password: f.password.value });
         else r = await post('/api/guest/login/password', { phone: f.phone.value, password: f.password.value });
         if (isReset) toast(t('pw.changed'), 'success');
@@ -162,12 +162,22 @@ function passwordForm(root, onDone) {
   render();
 }
 
+const promoCompany = () => location.pathname.split('/').filter(Boolean)[1] || '';
+const promoValue = () => document.querySelector('[data-promo]')?.value.trim().toUpperCase() || '';
+function rememberPromo() {
+  const code = promoValue(); const company = promoCompany();
+  if (code && company) { try { localStorage.setItem('nightpos.ref', JSON.stringify({ company, code })); } catch { /* ignore */ } }
+  return code;
+}
+
 /** Opens the sign-in sheet. Resolves true when signed in here (phone); provider sign-in leaves the page and comes back. */
 export async function signIn(referral = false) {
   const { login } = session.config;
   const ok = await sheet(t(referral ? 'login.referralTitle' : 'login.title'), (body, close) => {
     const social = PROVIDERS.filter((p) => login[p.id]);
     setHtml(body, html`<p class="g-muted g-lead">${t(referral ? 'login.referralWhy' : 'login.why')}</p>
+      <div class="g-field"><label for="promo">${t('promo.label')}</label>
+        <input id="promo" data-promo maxlength="12" autocapitalize="characters" autocomplete="off" placeholder="${t('promo.ph')}"></div>
       ${!social.length && !login.phone && !login.password && html`<p class="g-empty">${t('login.none')}</p>`}
       <div class="g-logins">${social.map((p) => html`<button type="button" class="g-login g-login--${p.id}" data-provider="${p.id}">
         <span class="g-login__mark" aria-hidden="true">${p.mark}</span>${t(`login.${p.id}`)}</button>`)}</div>
@@ -185,7 +195,8 @@ export async function signIn(referral = false) {
     }
     body.querySelectorAll('[data-provider]').forEach((b) => b.addEventListener('click', () => {
       // Keep the page address (venue, table) so the provider sends the guest straight back to it.
-      location.href = `/api/guest/auth/${b.dataset.provider}/start?return=${encodeURIComponent(location.pathname)}`;
+      const promo = rememberPromo();
+      location.href = `/api/guest/auth/${b.dataset.provider}/start?return=${encodeURIComponent(location.pathname + (promo ? `?promo=${promo}` : ''))}`;
     }));
     body.querySelector('[data-usephone]')?.addEventListener('click', () => {
       phoneForm(body.querySelector('[data-phone]'), {
@@ -193,6 +204,8 @@ export async function signIn(referral = false) {
         onCode: async (phone, code) => {
           const r = await post('/api/guest/login/phone', { phone, code });
           saveToken(r.token);
+          const promo = rememberPromo();
+          if (promo && promoCompany()) { try { await post('/api/guest/referral', { company: promoCompany(), code: promo }); } catch { /* used/own code */ } }
           session.customer = r.customer;
           close(true);
         },

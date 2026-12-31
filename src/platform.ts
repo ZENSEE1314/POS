@@ -22,6 +22,7 @@ export interface NewCompany {
   businessType?: BusinessType;
   /** A reseller's partner code (渠道码): the new company is credited to that reseller. */
   partnerCode?: string;
+  promoCode?: string;
   city?: string;
   address?: string;
   postalCode?: string;
@@ -41,7 +42,7 @@ export async function createCompany(db: Db, input: NewCompany, { requireAddress 
   const type = input.businessType ?? 'bar';
   if (!isBusinessType(type)) throw new DomainError(`businessType must be one of ${BUSINESS_TYPES.join(', ')}`, 422);
   const place = placeOf(input, requireAddress);
-  const { resellerId, employeeId: referredBy } = await referralForCode(db, input.partnerCode);
+  const { resellerId, employeeId: referredBy } = await referralForCode(db, input.partnerCode ?? input.promoCode);
   return db.tx(async (t) => {
     if (await t.one('SELECT 1 AS x FROM tenants WHERE lower(code) = lower(?)', [input.code])) throw new DomainError('company code already taken', 409);
     const tenantId = await t.insert('INSERT INTO tenants (name, code, created_at, business_type, reseller_id, referred_by_employee_id) VALUES (?,?,?,?,?,?)',
