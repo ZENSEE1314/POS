@@ -27,7 +27,7 @@ import { initOffline, syncPillHtml, mountSyncPill, openSyncPanel, syncState, syn
 import { openPrintDialog } from './print/dialog.js';
 import { clearPrintData } from './print/log.js';
 import { clockSlot, newsSlot, refreshHeaderWidgets, clockActions, consumeClockQr } from './clock.js';
-import { startAutoRefresh, keepScroll } from './auto-refresh.js';
+import { startAutoRefresh, canAutoRefresh, waitSettled, morphChildren } from './auto-refresh.js';
 
 const COMPANY_KEY = 'nightpos.company';
 const SIGNUP_PIN_MIN = 6;
@@ -302,16 +302,37 @@ function startOrderBadge() {
 let stopViewAutoRefresh = null;
 const VIEW_REFRESH_MS = 15_000;
 // Views that already poll their own data faster (orders, bills, songs/queue,
-// tables, display); every other user/admin view remounts on the timer so new
-// bookings, staff, members, stock, reports… appear without a manual reload.
+// tables, display); every other user/admin view refreshes silently on the
+// timer so new bookings, staff, members, stock, reports… appear by
+// themselves — rendered in a detached shadow first, then diff-morphed into
+// the live DOM, so there is no flash, skeleton, scroll jump or remount.
 const SELF_POLLING_TABS = new Set(['floor', 'host', 'queue', 'counter', 'orders', 'display']);
+
+async function silentRefreshView() {
+  if (!app.actor || SELF_POLLING_TABS.has(currentTabId())) return;
+  const tabId = currentTabId();
+  const live = document.getElementById('main');
+  if (!live) return;
+  const shadow = document.createElement('main');
+  shadow.className = live.className;
+  let cleanup = null;
+  try {
+    cleanup = visibleTabs().find((x) => x.id === tabId).mount(shadow) ?? null;
+    const settled = await waitSettled(shadow);
+    // Discard if still loading, empty/errored, or the person navigated,
+    // opened a dialog or started typing while the shadow rendered.
+    if (!settled || !shadow.innerHTML.trim()) return;
+    if (currentTabId() !== tabId || document.getElementById('main') !== live) return;
+    if (!canAutoRefresh()) return;
+    morphChildren(live, shadow);
+  } catch { /* keep the last good screen */ } finally {
+    try { cleanup?.(); } catch { /* shadow timers/listeners */ }
+  }
+}
 
 function startViewAutoRefresh() {
   stopViewAutoRefresh?.();
-  stopViewAutoRefresh = startAutoRefresh(() => {
-    if (!app.actor || SELF_POLLING_TABS.has(currentTabId())) return;
-    keepScroll(mountCurrentView);
-  }, VIEW_REFRESH_MS);
+  stopViewAutoRefresh = startAutoRefresh(silentRefreshView, VIEW_REFRESH_MS);
 }
 
 async function enterApp() {

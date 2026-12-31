@@ -27,7 +27,7 @@ import { mountQueue } from './queue.js';
 import { mountBuddy } from './buddy.js';
 import { captureDistributor, joinPendingDistributor, mountDistribution } from './distribution.js';
 import { icon } from './icons.js';
-import { startAutoRefresh, keepScroll } from '../auto-refresh.js';
+import { startAutoRefresh, canAutoRefresh, waitSettled, morphChildren } from '../auto-refresh.js';
 
 /** Venue-wide screens; these words are never store codes. */
 const EXTRAS = {
@@ -53,6 +53,7 @@ const EXTRAS = {
 const QUEUE_HASH = '#queue';
 
 const appEl = document.getElementById('app');
+let routeTarget = null; // shadow node during a silent refresh; null = live app
 const venueCache = new Map();
 let cleanup = null;
 let header = { title: '', subtitle: '', company: '', nav: null, logo: null };
@@ -103,8 +104,9 @@ const brandMark = (logo) => (logo
 
 function frame() {
   const { title, subtitle, company, nav, logo } = header;
-  appEl.classList.toggle('has-tabbar', Boolean(nav));
-  setHtml(appEl, html`<header class="g-top">
+  const el = routeTarget ?? appEl;
+  el.classList.toggle('has-tabbar', Boolean(nav));
+  setHtml(el, html`<header class="g-top">
       <a class="g-brand" href="${company ? `/g/${enc(company)}` : '/g/'}" data-link>${brandMark(logo)}
         <span><span class="g-brand__name">${title || t('app.name')}</span>${subtitle && html`<span class="g-brand__sub">${subtitle}</span>`}</span></a>
       <div class="g-top__tools">
@@ -115,7 +117,7 @@ function frame() {
     <main id="main"></main>
     <p class="g-foot">${t('foot.text')}</p>
     ${nav && tabBar(nav)}`);
-  return appEl.querySelector('#main');
+  return el.querySelector('#main');
 }
 
 const setHeader = (h) => {
@@ -225,9 +227,11 @@ function useVenue(v, h) {
   header = { ...h, logo: v.theme?.logo ?? null };
 }
 
-async function route() {
-  cleanup?.();
-  cleanup = null;
+async function route(silent = false) {
+  if (!silent) {
+    cleanup?.();
+    cleanup = null;
+  }
   const [company, path2, third, fourth] = parts();
   const second = path2 ?? (location.hash === QUEUE_HASH ? 'queue' : undefined);
   header = { title: '', subtitle: '', company: company ?? '', nav: null, logo: null };
@@ -323,16 +327,45 @@ async function boot() {
   }
 }
 
-// Every guest screen auto-refreshes (home/promo/spots, songs, wallet, orders,
-// buddy, bookings…); table + queue already poll their own orders/bill/songs,
-// and games/spin/order keep in-progress state, so those are left alone.
+// Every guest screen auto-refreshes silently (home/promo/spots, songs,
+// wallet, orders, buddy, bookings…): the fresh screen renders into a detached
+// shadow first, then diff-morphs into the live DOM — no flash, no skeleton,
+// no scroll jump, no remount. Table + queue already poll their own
+// orders/bill/songs, and games/spin/order keep in-progress state, so those
+// are left alone.
 const GUEST_REFRESH_MS = 20_000;
 const SELF_POLLING_PATHS = new Set(['queue', 'games', 'spin']);
-startAutoRefresh(() => {
+
+async function silentRefreshGuest() {
   const [, second, third] = parts();
   if (third === 't' || third === 'order' || SELF_POLLING_PATHS.has(second)) return;
+  const at = location.pathname + location.search;
   venueCache.clear();
-  keepScroll(() => { void (async () => { if (session.customer) await loadCustomer(); await route(); })(); });
-}, GUEST_REFRESH_MS);
+  if (session.customer) await loadCustomer();
+  const shadow = document.createElement('div');
+  shadow.className = appEl.className;
+  const liveCleanup = cleanup;
+  const liveHeader = header;
+  const popupsBefore = new Set(document.querySelectorAll('.g-popup'));
+  cleanup = null;
+  routeTarget = shadow;
+  try {
+    await route(true);
+    const settled = await waitSettled(shadow);
+    // A shadow render must never pop anything over the live screen.
+    document.querySelectorAll('.g-popup').forEach((el) => { if (!popupsBefore.has(el)) el.remove(); });
+    if (!settled || shadow.querySelector('[data-retry]')) return;
+    if (location.pathname + location.search !== at || !canAutoRefresh()) return;
+    morphChildren(appEl, shadow);
+    appEl.className = shadow.className;
+  } catch { /* keep the last good screen */ } finally {
+    try { cleanup?.(); } catch { /* shadow timers/listeners */ }
+    cleanup = liveCleanup;
+    header = liveHeader;
+    routeTarget = null;
+  }
+}
+
+startAutoRefresh(silentRefreshGuest, GUEST_REFRESH_MS);
 
 boot();
