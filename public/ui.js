@@ -186,6 +186,7 @@ export function infoDialog(title, bodyHtml) {
     <div class="dialog__actions"><button type="button" class="btn btn--primary" data-close>${t('common.close')}</button></div></div>`);
   dlg.querySelector('[data-close]').addEventListener('click', () => dlg.close());
   dlg.querySelector('[data-close]').focus();
+  return dlg;
 }
 
 /** Selected button state for segmented controls (aria-pressed). */

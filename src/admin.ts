@@ -9,7 +9,7 @@ import { ensureReferralCode, REFERRAL_CODE_PATTERN } from './resellers.ts';
 const MIN_PIN_LENGTH = 4;
 const TABLE_KINDS = ['bar', 'booth', 'room'];
 const UNITS = ['each', 'kg'];
-const ROLES: Role[] = ['host', 'waiter', 'cashier', 'manager', 'finance', 'owner'];
+const ROLES: Role[] = ['host', 'waiter', 'cashier', 'security', 'manager', 'finance', 'owner'];
 
 /** Fen/count ceiling (10 million yuan) so SUM(qty * price) and stock arithmetic stay far inside BIGINT. */
 const MAX_AMOUNT = 1_000_000_000;

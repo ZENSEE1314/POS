@@ -5,7 +5,7 @@ import { html, setHtml, fmtMoney, startOfDay, daysAgo, DAY } from './util.js';
 import { delegate, formDialog, dataTable, skeleton, notifyError, toast, pressed } from './ui.js';
 
 const PRESETS = { today: 0, week: 6, month: 29 };
-const STAFF_ROLES = ['host', 'waiter', 'cashier', 'manager', 'finance', 'owner'];
+const STAFF_ROLES = ['host', 'waiter', 'cashier', 'security', 'manager', 'finance', 'owner'];
 const TENANT_WIDE_ROLES = ['finance', 'owner'];
 const NO_STORE = '';
 let preset = 'today';

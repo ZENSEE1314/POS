@@ -7,7 +7,7 @@ import { delegate, formDialog, confirmDialog, dataTable, badge, skeleton, toast,
 import { academy } from './lessons.js';
 
 const REQUEST_KINDS = ['leave', 'missed_clock', 'expense', 'purchase', 'other', 'resign'];
-const JOINABLE_ROLES = ['host', 'waiter', 'cashier', 'manager'];
+const JOINABLE_ROLES = ['host', 'waiter', 'cashier', 'security', 'manager'];
 const DORMANT_DAYS = [14, 30, 60, 90];
 const STATUS_TONE = { pending: 'warning', approved: 'success', rejected: 'danger', cancelled: 'neutral' };
 

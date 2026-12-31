@@ -1,6 +1,6 @@
 import type { Db } from './db.ts';
 import type { Actor } from './auth.ts';
-import { addAttendance, clockIn, clockOut, editAttendance, listAttendance, myAttendance, salaryReport, setPay } from './attendance.ts';
+import { addAttendance, clockIn, clockOut, clockQr, editAttendance, issueClockQr, listAttendance, myAttendance, salaryReport, setPay } from './attendance.ts';
 import { createBroadcast, listBroadcasts, staffNews, stopBroadcast } from './broadcasts.ts';
 import { listActivity } from './activity.ts';
 import { createCrmBroadcast, listCrmBroadcasts, listCrmContacts, processCrmBroadcast } from './crm.ts';
@@ -15,8 +15,10 @@ export function registerPeopleRoutes(route: RouteFn, { num, crmSenders = {} }: {
   const range = (q: URLSearchParams) => [num(q.get('from') ?? 0), num(q.get('to') ?? Date.now() + 1)] as const;
 
   route('GET', '/api/attendance/me', true, ({ db, actor }) => myAttendance(db, actor));
-  route('POST', '/api/attendance/clock-in', true, ({ db, actor }) => clockIn(db, actor));
-  route('POST', '/api/attendance/clock-out', true, ({ db, actor }) => clockOut(db, actor));
+  route('GET', '/api/attendance/clock-qr', true, ({ db, actor }) => issueClockQr(db, actor));
+  route('POST', '/api/attendance/clock-qr', true, ({ db, actor, body }) => clockQr(db, actor, body?.token));
+  route('POST', '/api/attendance/clock-in', true, ({ db, actor, body }) => clockIn(db, actor, body?.token));
+  route('POST', '/api/attendance/clock-out', true, ({ db, actor, body }) => clockOut(db, actor, body?.token));
   route('GET', '/api/attendance', true, ({ db, actor, query }) => listAttendance(db, actor, ...range(query), query.get('all') === '1'));
   route('POST', '/api/attendance', true, async ({ db, actor, body }) => ({ id: await addAttendance(db, actor, body) }));
   route('PATCH', '/api/attendance/:id', true, async ({ db, actor, params, body }) => {

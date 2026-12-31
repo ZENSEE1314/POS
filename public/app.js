@@ -26,7 +26,7 @@ import { hasModule, BUSINESS_TYPES, BUSINESS_CHANGED } from './business.js';
 import { initOffline, syncPillHtml, mountSyncPill, openSyncPanel, syncState, syncNow, forgetEverything, offlineSignedIn } from './offline/index.js';
 import { openPrintDialog } from './print/dialog.js';
 import { clearPrintData } from './print/log.js';
-import { clockSlot, newsSlot, refreshHeaderWidgets, clockActions } from './clock.js';
+import { clockSlot, newsSlot, refreshHeaderWidgets, clockActions, consumeClockQr } from './clock.js';
 import { startAutoRefresh, keepScroll } from './auto-refresh.js';
 
 const COMPANY_KEY = 'nightpos.company';
@@ -66,6 +66,7 @@ const ADMIN_ENTRY = /^\/admin\/?$/.test(location.pathname);
 // #mpBind=<one-time code> = not approved yet: one click sends the request, no ID/PIN form.
 const MP_STAFF_CODE = new URLSearchParams(location.hash.slice(1)).get('mpStaff');
 const MP_BIND_CODE = new URLSearchParams(location.hash.slice(1)).get('mpBind');
+const CLOCK_QR_TOKEN = new URLSearchParams(location.hash.slice(1)).get('clockQr');
 const currentTabId = () => {
   const id = location.hash.slice(1);
   const tabs = visibleTabs();
@@ -210,6 +211,7 @@ async function loadSession() {
   Object.assign(app, { actor: me.actor, store: me.store, company: me.company, business: me.business });
   // Head-office data is online-only; an owner who reloads while offline still gets the floor, just without the store switcher.
   stores = can('hq.read') ? await get('/api/hq/stores').catch((e) => { if (e.status === 0) return []; throw e; }) : [];
+  if (CLOCK_QR_TOKEN && !loadSession.clockDone) { loadSession.clockDone = true; history.replaceState(null, '', location.pathname); await consumeClockQr(CLOCK_QR_TOKEN); }
 }
 
 function headerHtml() {

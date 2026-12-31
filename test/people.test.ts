@@ -54,25 +54,39 @@ after(async () => {
 
 // ---------- attendance ----------
 
-test('a waiter can clock in', async () => {
-  assert.equal((await call('POST', '/api/attendance/clock-in', {}, tok.waiter)).status, 200);
+let clockToken = '';
+test('only security, main admin or manager can show the clock QR', async () => {
+  assert.equal((await call('GET', '/api/attendance/clock-qr', undefined, tok.waiter)).status, 403);
+  const r = await call('GET', '/api/attendance/clock-qr', undefined, tok.manager);
+  assert.equal(r.status, 200);
+  clockToken = r.json.token;
+  assert.ok(clockToken.includes('.'));
+});
+
+test('a waiter cannot clock in by tapping, only by scanning the QR', async () => {
+  assert.equal((await call('POST', '/api/attendance/clock-in', {}, tok.waiter)).status, 403);
+  assert.equal((await call('POST', '/api/attendance/clock-qr', { token: 'bad.token' }, tok.waiter)).status, 403);
+  const r = await call('POST', '/api/attendance/clock-qr', { token: clockToken }, tok.waiter);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.action, 'in');
 });
 
 test('clocking in twice is refused', async () => {
-  assert.equal((await call('POST', '/api/attendance/clock-in', {}, tok.waiter)).status, 409);
+  assert.equal((await call('POST', '/api/attendance/clock-in', { token: clockToken }, tok.waiter)).status, 409);
 });
 
 test('the till shows when a clocked-in waiter started', async () => {
   assert.equal(typeof (await call('GET', '/api/attendance/me', undefined, tok.waiter)).json.clockIn, 'number');
 });
 
-test('clocking out closes the open shift', async () => {
-  await call('POST', '/api/attendance/clock-out', {}, tok.waiter);
+test('scanning again clocks out and closes the open shift', async () => {
+  const r = await call('POST', '/api/attendance/clock-qr', { token: clockToken }, tok.waiter);
+  assert.equal(r.json.action, 'out');
   assert.equal((await call('GET', '/api/attendance/me', undefined, tok.waiter)).json, null);
 });
 
 test('clocking out without clocking in is refused', async () => {
-  assert.equal((await call('POST', '/api/attendance/clock-out', {}, tok.cashier)).status, 409);
+  assert.equal((await call('POST', '/api/attendance/clock-out', { token: clockToken }, tok.cashier)).status, 409);
 });
 
 test("a manager sees their store's attendance", async () => {
@@ -81,7 +95,8 @@ test("a manager sees their store's attendance", async () => {
 });
 
 test("a manager does not see another store's attendance", async () => {
-  await call('POST', '/api/attendance/clock-in', {}, tok.lngeWaiter);
+  const otherQr = (await call('GET', '/api/attendance/clock-qr', undefined, tok.otherManager)).json.token;
+  await call('POST', '/api/attendance/clock-in', { token: otherQr }, tok.lngeWaiter);
   const rows = (await call('GET', `/api/attendance?${range(0, Date.now() + DAY)}`, undefined, tok.manager)).json;
   assert.ok(!rows.some((r: any) => r.employeeId === ids.lngeWaiter));
 });
