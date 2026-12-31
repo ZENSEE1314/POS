@@ -50,3 +50,21 @@ test('another staff cannot steal a bound WeChat', async () => {
   const again = await call('POST', '/api/mp/admin/login', { code: 'staff-wx-2' });
   assert.equal(again.json.bound, true);
 });
+
+test('same WeChat guest requests staff, admin approves, then auto-login no ID/PIN', async () => {
+  const first = await call('POST', '/api/mp/admin/login', { code: 'staff-wx-3' });
+  assert.equal(first.json.status, 'guest');
+  const req = await call('POST', '/api/mp/staff/request', { code: first.json.code, name: 'New Waiter' });
+  assert.equal(req.json.status, 'pending');
+  const again = await call('POST', '/api/mp/admin/login', { code: 'staff-wx-3' });
+  assert.equal(again.json.status, 'pending'); assert.equal(again.json.bound, false);
+  const owner = await call('POST', '/api/login', { username: 'owner', pin: DEMO_PINS.owner });
+  const joins = await call('GET', '/api/joins', undefined, owner.json.token);
+  const j = joins.json.find((x: any) => x.name === 'New Waiter');
+  assert.ok(j); assert.equal(j.wechat, true);
+  assert.equal((await call('POST', `/api/joins/${j.id}/approve`, { role: 'waiter' }, owner.json.token)).status, 200);
+  const bound = await call('POST', '/api/mp/admin/login', { code: 'staff-wx-3' });
+  assert.equal(bound.json.bound, true);
+  const session = await call('POST', '/api/mp/admin/session', { code: bound.json.code });
+  assert.equal(session.json.actor.role, 'waiter');
+});

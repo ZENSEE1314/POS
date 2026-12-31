@@ -92,7 +92,8 @@ function renderLogin(prefill = {}) {
           <input id="username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" value="${prefill.username ?? ''}"></div>
         <div class="field"><label for="pin">${t('login.pin')}</label>
           <input id="pin" name="pin" type="password" inputmode="numeric" required autocomplete="current-password"></div>
-        ${MP_BIND_CODE ? html`<p class="form-note">首次绑定微信：输入员工ID和PIN一次，之后打开商家后台自动登录。</p>` : ''}
+        ${MP_BIND_CODE ? html`<p class="form-note">同一微信账号：已有员工输入ID+PIN绑定；新员工点下面申请，管理员批准后自动登录，不用再注册。</p>
+        <button type="button" class="btn btn--block" data-action="mpRequest">申请成为员工（等管理员批准）</button>` : ''}
         <p id="login-error" class="form-error" role="alert" hidden></p>
         <button type="submit" class="btn btn--primary btn--block">${t('login.submit')}</button>
       </form>
@@ -343,7 +344,7 @@ async function boot() {
   // Modules changed in Admin: rebuild the tabs (a tab that just disappeared falls back to the first one).
   window.addEventListener(BUSINESS_CHANGED, () => { if (app.actor) renderShell(); });
   delegate(document.body, {
-    click: { lang: changeLang, logout, signup: openSignup, join: () => openJoinDialog(), syncPanel: openSyncPanel, printSettings: openPrintDialog, ...clockActions },
+    click: { mpRequest: async () => { const name = prompt('你的名字 Your name'); if (!name) return; try { await post('/api/mp/staff/request', { code: MP_BIND_CODE, name }); toast('已申请，等管理员批准后重新打开商家后台'); } catch(e){ notifyError(e); } }, lang: changeLang, logout, signup: openSignup, join: () => openJoinDialog(), syncPanel: openSyncPanel, printSettings: openPrintDialog, ...clockActions },
     change: { switchStore },
     submit: { login: submitLogin },
   });

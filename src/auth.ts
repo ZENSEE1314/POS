@@ -118,12 +118,15 @@ async function issueMpCode(db: Db, kind: 'session' | 'bind', appId: string, open
 }
 
 /** wx.login profile -> bound staff: one-time session code for the web-view; unbound: one-time bind code. */
-export async function staffMpLogin(db: Db, appId: string, openid: string): Promise<{ bound: boolean; code: string }> {
+export async function staffMpLogin(db: Db, appId: string, openid: string): Promise<{ bound: boolean; code: string; status: string }> {
   const e = await db.one(
     `SELECT e.* FROM employees e JOIN tenants t ON t.id = e.tenant_id
      WHERE e.wechat_mp_appid = ? AND e.wechat_mp_openid = ? AND e.active AND t.active`, [appId, openid]);
-  if (e) return { bound: true, code: await issueMpCode(db, 'session', appId, openid, e.id) };
-  return { bound: false, code: await issueMpCode(db, 'bind', appId, openid) };
+  const customerId = await ensureCustomer(db, appId, openid);
+  if (e) { if (!e.customer_id) await db.run('UPDATE employees SET customer_id=? WHERE id=?',[customerId,e.id]);
+    return { bound: true, status:'approved', code: await issueMpCode(db, 'session', appId, openid, e.id) }; }
+  const pending = await db.one("SELECT id FROM staff_joins WHERE wechat_mp_appid=? AND wechat_mp_openid=? AND status='pending'",[appId,openid]);
+  return { bound: false, status: pending?'pending':'guest', code: await issueMpCode(db, 'bind', appId, openid) };
 }
 
 export async function exchangeStaffMpSession(db: Db, code: string): Promise<{ token: string; actor: Actor }> {
@@ -137,14 +140,39 @@ export async function exchangeStaffMpSession(db: Db, code: string): Promise<{ to
 }
 
 /** Signed-in staff binds this WeChat to their account (first 商家后台 open, ID+PIN once). */
+async function ensureCustomer(db: Db, appId: string, openid: string): Promise<number> {
+  const found = await db.one("SELECT customer_id FROM customer_identities WHERE provider='wechat' AND app_id=? AND subject=?",[appId,openid]);
+  if (found) return Number(found.customer_id);
+  return db.tx(async(t)=>{
+    const id=await t.insert("INSERT INTO customers (display_name, created_at, last_seen_at) VALUES ('',?,?)",[Date.now(),Date.now()]);
+    await t.run("INSERT INTO customer_identities (customer_id,provider,app_id,subject,created_at) VALUES (?,'wechat',?,?,?) ON CONFLICT DO NOTHING",[id,appId,openid,Date.now()]);
+    const r=await t.one("SELECT customer_id FROM customer_identities WHERE provider='wechat' AND app_id=? AND subject=?",[appId,openid]);
+    return Number(r.customer_id);
+  });
+}
+/** Same WeChat user asks for staff role: pending request, admin approval only. No second ID/PIN. */
+export async function requestStaffMp(db: Db, code: string, name: string): Promise<{status:string}> {
+  if (typeof code!=='string'||!/^[0-9a-f]{48}$/.test(code)) throw new DomainError('invalid code',401);
+  const row=await db.one("DELETE FROM staff_mp_codes WHERE code_hash=? AND kind='bind' AND expires_at>? RETURNING appid,openid",[mpCodeHash(code),Date.now()]);
+  if(!row) throw new DomainError('code expired, reopen 商家后台',401);
+  if(await db.one('SELECT id FROM employees WHERE wechat_mp_appid=? AND wechat_mp_openid=?',[row.appid,row.openid])) return {status:'approved'};
+  const pending=await db.one("SELECT id FROM staff_joins WHERE wechat_mp_appid=? AND wechat_mp_openid=? AND status='pending'",[row.appid,row.openid]);
+  if(pending) return {status:'pending'};
+  const customerId=await ensureCustomer(db,row.appid,row.openid);
+  const clean=(name||'').trim().slice(0,60)||'WeChat user';
+  const username='wx'+createHash('sha256').update(row.appid+row.openid).digest('hex').slice(0,12);
+  await db.run(`INSERT INTO staff_joins (name,username,phone,pin_hash,status,created_at,customer_id,wechat_mp_appid,wechat_mp_openid)
+    VALUES (?,?,?,?,'pending',?,?,?,?)`,[clean,username,'',hashPin(randomBytes(18).toString('hex')),Date.now(),customerId,row.appid,row.openid]);
+  return {status:'pending'};
+}
 export async function bindStaffMp(db: Db, actor: Actor, code: string): Promise<{ ok: true }> {
   if (typeof code !== 'string' || !/^[0-9a-f]{48}$/.test(code)) throw new DomainError('invalid code', 401);
   const row = await db.one("DELETE FROM staff_mp_codes WHERE code_hash = ? AND kind = 'bind' AND expires_at > ? RETURNING appid, openid", [mpCodeHash(code), Date.now()]);
   if (!row) throw new DomainError('bind code expired, reopen 商家后台', 401);
   const other = await db.one('SELECT id FROM employees WHERE wechat_mp_appid = ? AND wechat_mp_openid = ? AND id <> ?', [row.appid, row.openid, actor.id]);
   if (other) throw new DomainError('this WeChat is already bound to another staff account', 409);
-  await db.run('UPDATE employees SET wechat_mp_appid = ?, wechat_mp_openid = ?, wechat_mp_bound_at = ? WHERE id = ?',
-    [row.appid, row.openid, Date.now(), actor.id]);
+  const customerId=await ensureCustomer(db,row.appid,row.openid);
+  await db.run('UPDATE employees SET wechat_mp_appid=?,wechat_mp_openid=?,wechat_mp_bound_at=?,customer_id=? WHERE id=?',[row.appid,row.openid,Date.now(),customerId,actor.id]);
   return { ok: true };
 }
 
