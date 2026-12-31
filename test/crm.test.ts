@@ -171,6 +171,17 @@ test('avatar upload shows in crm profile and serves the image', async () => {
   assert.ok(contacts.find((c: any) => c.wechatId === login.json.crm.wechatId)?.avatarUrl, 'avatar in Admin CRM');
 });
 
+test('large WeChat avatar (>300KB) is accepted, not silently dropped', async () => {
+  const login = await call('POST', '/api/guest/mp/login', { code: 'crm-avatar-big', company: 'doloruu' });
+  // chooseAvatar photos commonly exceed the old 300KB cap.
+  const big = 'data:image/jpeg;base64,' + Buffer.alloc(500 * 1024, 7).toString('base64');
+  const r = await call('POST', '/api/guest/me/avatar', { dataUrl: big, company: 'doloruu' }, login.json.token);
+  assert.equal(r.status, 200);
+  assert.ok(r.json.customer.avatarUrl.startsWith('/api/guest/avatar/'));
+  const me = await call('GET', '/api/guest/me', undefined, login.json.token);
+  assert.ok(me.json.avatarUrl.startsWith('/api/guest/avatar/'), 'Me page gets the photo');
+});
+
 test('dob gender region language captured into CRM, bad dob rejected', async () => {
   const r = await call('POST', '/api/guest/mp/login', {
     code: 'crm-dob-1', company: 'doloruu',

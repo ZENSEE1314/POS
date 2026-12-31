@@ -307,7 +307,10 @@ export async function saveCrmProfile(db: Db, customerId: number, company: unknow
   return crmProfile(db, customerId, company);
 }
 
-const AVATAR_MAX_BYTES = 300 * 1024;
+// WeChat chooseAvatar photos are often 400KB-1MB; the old 300KB cap
+// rejected them with a 422 the mini program swallowed, so Me kept the
+// initial letter. Accept up to 1.2MB (the MP also compresses first).
+const AVATAR_MAX_BYTES = 1200 * 1024;
 
 /**
  * Stores a WeChat chooseAvatar image (sent as a data URL by the mini
@@ -315,15 +318,16 @@ const AVATAR_MAX_BYTES = 300 * 1024;
  * the member card and Admin CRM all show the same picture.
  */
 export async function saveCustomerAvatar(db: Db, customerId: number, company: unknown, dataUrl: unknown) {
-  const m = typeof dataUrl === 'string' ? /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim()) : null;
+  const m = typeof dataUrl === 'string' ? /^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl.trim()) : null;
   if (!m) throw new DomainError('avatar must be a png, jpeg or webp image', 422);
-  const bytes = Buffer.from(m[2], 'base64');
+  const b64 = m[2].replace(/\s+/g, '');
+  const bytes = Buffer.from(b64, 'base64');
   if (!bytes.length || bytes.length > AVATAR_MAX_BYTES) throw new DomainError('avatar image is too large', 422);
   const now = Date.now();
   await db.run(
     `INSERT INTO customer_avatars (customer_id, mime, data, updated_at) VALUES (?,?,?,?)
      ON CONFLICT (customer_id) DO UPDATE SET mime = EXCLUDED.mime, data = EXCLUDED.data, updated_at = EXCLUDED.updated_at`,
-    [customerId, m[1], m[2], now]);
+    [customerId, m[1] === 'image/jpg' ? 'image/jpeg' : m[1], b64, now]);
   await db.run('UPDATE customers SET avatar_url = ? WHERE id = ?', [`/api/guest/avatar/${customerId}?v=${now}`, customerId]);
   await recordCrmContact(db, customerId, { company, source: 'wechat-signup' });
   return crmProfile(db, customerId, company);
