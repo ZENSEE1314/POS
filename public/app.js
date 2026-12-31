@@ -84,8 +84,6 @@ function renderLogin(prefill = {}) {
       <p class="login__eyebrow">${t('app.tagline')}</p>
       <h1 id="login-title" class="login__title">${t('app.name')}</h1>
       <form data-form="login" novalidate>
-        <div class="field"><label for="company">${t('login.company')}</label>
-          <input id="company" name="company" required autocomplete="organization" autocapitalize="none" spellcheck="false" value="${prefill.company ?? ''}"></div>
         <div class="field"><label for="username">${t('login.username')}</label>
           <input id="username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" value="${prefill.username ?? ''}"></div>
         <div class="field"><label for="pin">${t('login.pin')}</label>
@@ -96,27 +94,26 @@ function renderLogin(prefill = {}) {
       <p class="login__alt"><button type="button" class="link" data-action="join">${t('join.link')}</button></p>
       ${app.config.signupOpen && html`<p class="login__alt"><button type="button" class="link" data-action="signup">${t('login.createCompany')}</button></p>`}
     </section></main>`);
-  document.getElementById(prefill.company ? 'pin' : 'company').focus();
+  document.getElementById(prefill.username ? 'pin' : 'username').focus();
 }
 
-async function loginWith(company, username, pin) {
-  const r = await post('/api/login', { company, username, pin });
+async function loginWith(username, pin, company) {
+  const r = await post('/api/login', { username, pin, ...(company ? { company } : {}) });
   saveToken(r.token);
   app.actor = r.actor;
-  writeStore(localStorage, COMPANY_KEY, company);
   await enterApp();
 }
 
 async function submitLogin(form) {
   const data = new FormData(form);
   const errorEl = document.getElementById('login-error');
-  const required = ['company', 'username', 'pin'].some((k) => !String(data.get(k)).trim());
+  const required = ['username', 'pin'].some((k) => !String(data.get(k)).trim());
   errorEl.hidden = !required;
   if (required) { errorEl.textContent = t('login.required'); return; }
   const button = form.querySelector('[type=submit]');
   button.disabled = true;
   try {
-    await loginWith(String(data.get('company')).trim(), String(data.get('username')).trim(), String(data.get('pin')).trim());
+    await loginWith(String(data.get('username')).trim(), String(data.get('pin')).trim());
   } catch (e) {
     errorEl.textContent = errorText(e);
     errorEl.hidden = false;
@@ -150,7 +147,7 @@ const openSignup = () => formDialog({
       throw e;
     }
     writeStore(sessionStorage, PARTNER_REF_KEY, null);
-    await loginWith(v.code, v.ownerUsername, v.ownerPin);
+    await loginWith(v.ownerUsername, v.ownerPin, v.code);
   },
 });
 
@@ -283,7 +280,7 @@ function showLogin(prefill) {
   stopOrderBadge?.();
   stopOrderBadge = null;
   Object.assign(app, { actor: null, store: null, company: null, business: null });
-  renderLogin({ company: readStore(localStorage, COMPANY_KEY) ?? '', ...prefill });
+  renderLogin(prefill);
 }
 
 async function logout() {
@@ -314,7 +311,7 @@ function changeLang(el) {
   document.title = t('app.title');
   if (app.actor) { renderShell(); return; }
   const form = document.querySelector('form[data-form=login]');
-  renderLogin(form ? { company: form.elements.company.value, username: form.elements.username.value } : {});
+  renderLogin(form ? { username: form.elements.username.value } : {});
 }
 
 async function boot() {

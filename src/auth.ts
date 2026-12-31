@@ -58,13 +58,24 @@ export function isTenantWide(role: Role): boolean {
 }
 
 export async function login(db: Db, company: string, username: string, pin: string, storeId?: number): Promise<{ token: string; actor: Actor }> {
-  // Same error for unknown company, unknown user and wrong PIN so nothing can be enumerated.
-  const e = await db.one(
-    `SELECT e.* FROM employees e JOIN tenants t ON t.id = e.tenant_id
-     WHERE lower(t.code) = lower(?) AND lower(e.username) = lower(?) AND e.active AND t.active`, [company, username]);
+  // Company code is optional (Zen: just ID + PIN): a blank company resolves the
+  // company from the username. Usernames are only unique per tenant, so when
+  // several companies share an ID, only a single PIN match may log in; an
+  // ambiguous match fails with the same generic error (supplying the company
+  // code, still accepted for backward compatibility, disambiguates).
+  const companyCode = company.trim();
+  const candidates = companyCode
+    ? await db.all(
+      `SELECT e.* FROM employees e JOIN tenants t ON t.id = e.tenant_id
+       WHERE lower(t.code) = lower(?) AND lower(e.username) = lower(?) AND e.active AND t.active`, [companyCode, username.trim()])
+    : await db.all(
+      `SELECT e.* FROM employees e JOIN tenants t ON t.id = e.tenant_id
+       WHERE lower(e.username) = lower(?) AND e.active AND t.active ORDER BY e.id LIMIT 20`, [username.trim()]);
   // Always run scrypt, even for an unknown user, so response time does not reveal which usernames exist.
-  const pinOk = verifyPin(pin, e?.pin_hash ?? DUMMY_PIN_HASH);
-  if (!e || !pinOk) throw new DomainError("invalid credentials", 401);
+  if (!candidates.length) verifyPin(pin, DUMMY_PIN_HASH);
+  const matches = candidates.filter((c: any) => verifyPin(pin, c.pin_hash));
+  const e = matches.length === 1 ? matches[0] : undefined;
+  if (!e) throw new DomainError("invalid credentials", 401);
 
   let chosen: number | undefined = e.store_id ?? undefined;
   if (chosen === undefined) {
