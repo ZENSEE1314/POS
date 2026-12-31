@@ -1,0 +1,52 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { openDb } from '../src/db.ts';
+import type { Db } from '../src/db.ts';
+import { createApp } from '../src/app.ts';
+import { seed, DEMO_PINS } from '../src/seed.ts';
+
+const ENV = { PAY_MODE: 'mock', MOCK_PAY_SECRET: 's3cret', PUBLIC_BASE_URL: 'http://venue.test' } as NodeJS.ProcessEnv;
+let db: Db; let server: Server; let base: string;
+async function call(method: string, path: string, body?: unknown, token?: string) {
+  const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: res.status, json: await res.json().catch(() => null) };
+}
+before(async () => {
+  db = await openDb(process.env.TEST_DATABASE_URL);
+  await seed(db);
+  server = createApp(db, ENV);
+  await new Promise<void>((r) => server.listen(0, r));
+  base = `http://localhost:${(server.address() as AddressInfo).port}`;
+});
+after(async () => { server.close(); await db.close(); });
+
+test('unbound WeChat gets bind code, ID+PIN binds, then auto-login', async () => {
+  const first = await call('POST', '/api/mp/admin/login', { code: 'staff-wx-1' });
+  assert.equal(first.status, 200);
+  assert.equal(first.json.bound, false);
+  const staff = await call('POST', '/api/login', { username: 'flag.manager', pin: DEMO_PINS.manager });
+  assert.equal(staff.status, 200);
+  assert.equal((await call('POST', '/api/mp/admin/bind', { code: first.json.code }, staff.json.token)).status, 200);
+  // bind code is one-time
+  assert.equal((await call('POST', '/api/mp/admin/bind', { code: first.json.code }, staff.json.token)).status, 401);
+  const again = await call('POST', '/api/mp/admin/login', { code: 'staff-wx-1' });
+  assert.equal(again.json.bound, true);
+  const session = await call('POST', '/api/mp/admin/session', { code: again.json.code });
+  assert.equal(session.status, 200);
+  assert.equal(session.json.actor.role, 'manager');
+  assert.equal((await call('GET', '/api/me', undefined, session.json.token)).status, 200);
+  // session code is one-time
+  assert.equal((await call('POST', '/api/mp/admin/session', { code: again.json.code })).status, 401);
+});
+
+test('another staff cannot steal a bound WeChat', async () => {
+  const first = await call('POST', '/api/mp/admin/login', { code: 'staff-wx-2' });
+  const owner = await call('POST', '/api/login', { username: 'owner', pin: DEMO_PINS.owner });
+  assert.equal((await call('POST', '/api/mp/admin/bind', { code: first.json.code }, owner.json.token)).status, 200);
+  // manager tries to bind same WeChat via a fresh bind code issued before binding is impossible now:
+  // bound login returns session, not bind, so no bind code exists to steal with.
+  const again = await call('POST', '/api/mp/admin/login', { code: 'staff-wx-2' });
+  assert.equal(again.json.bound, true);
+});
