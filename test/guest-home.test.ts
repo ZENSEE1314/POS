@@ -61,3 +61,23 @@ test('more than 6 shortcuts or an unknown one is refused', async () => {
   assert.equal((await call('PATCH', '/api/guest-settings',
     { home: { topupOffers: [{ amountFen: -1, bonusFen: 0 }] } }, manager)).status, 422);
 });
+
+const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+test('admin uploads promo package ads and button images for the home', async () => {
+  let r = await call('PUT', '/api/guest-theme/images/promo1', { dataUrl: PNG_1PX }, manager);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.promos.length, 1);
+  r = await call('PUT', '/api/guest-theme/images/tile-songs', { dataUrl: PNG_1PX }, manager);
+  assert.equal(r.status, 200);
+  assert.ok(r.json.tileImages.songs);
+  const v = (await call('GET', '/api/guest/venue/doloruu')).json;
+  assert.equal(v.theme.promos.length, 1);
+  assert.ok(v.theme.tileImages.songs.includes('/tile-songs'));
+  const img = await fetch(base + v.theme.promos[0]);
+  assert.equal(img.status, 200);
+  assert.equal((await call('PUT', '/api/guest-theme/images/promo9', { dataUrl: PNG_1PX }, manager)).status, 404);
+  assert.equal((await call('PUT', '/api/guest-theme/images/tile-nope', { dataUrl: PNG_1PX }, manager)).status, 404);
+  r = await call('DELETE', '/api/guest-theme/images/promo1', undefined, manager);
+  assert.equal(r.json.promos.length, 0);
+});

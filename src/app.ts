@@ -47,6 +47,8 @@ import { buildSms } from './guest/sms.ts';
 import { registerGuestRoutes } from './guest/routes.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
+/** Admin image uploads (promo ads, button images) arrive as base64 data URLs. */
+const MAX_IMAGE_BODY_BYTES = 768 * 1024;
 const MAX_TOPUP_FEN = 1_000_000_000;
 const PUBLIC_DIR = join(import.meta.dirname, '..', 'public');
 const MIME: Record<string, string> = {
@@ -87,11 +89,12 @@ type Handler = (ctx: { db: Db; actor: Actor; token: string; params: string[]; bo
 interface Route { method: string; pattern: RegExp; auth: boolean; key: string; handler: Handler }
 
 async function readRaw(req: IncomingMessage): Promise<string> {
+  const max = req.url?.startsWith('/api/guest-theme/images/') ? MAX_IMAGE_BODY_BYTES : MAX_BODY_BYTES;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
     size += (c as Buffer).length;
-    if (size > MAX_BODY_BYTES) throw new DomainError('body too large', 413);
+    if (size > max) throw new DomainError('body too large', 413);
     chunks.push(c as Buffer);
   }
   return Buffer.concat(chunks).toString('utf8');

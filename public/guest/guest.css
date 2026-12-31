@@ -539,3 +539,34 @@ div.g-menu__row { cursor: default; }
 .g-tabbar { left: var(--space-3); right: var(--space-3); bottom: calc(var(--space-3) + env(safe-area-inset-bottom));
   border: 1px solid var(--color-border); border-radius: var(--radius-full); box-shadow: var(--shadow-xl); padding: 0 var(--space-2); }
 .g-tabbar a { min-height: 56px; }
+
+/* ---------- promo package carousel (front of home) + image tiles ---------- */
+.g-promo { margin-top: var(--space-4); }
+.g-promo__track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none;
+  border-radius: 20px; box-shadow: 0 14px 34px rgb(0 0 0/.45); }
+.g-promo__track::-webkit-scrollbar { display: none; }
+.g-promo__slide { flex: 0 0 100%; scroll-snap-align: center; min-height: 132px; padding: 20px 22px;
+  display: flex; flex-direction: column; justify-content: center; gap: 10px; text-decoration: none;
+  color: #f7ead0; border: 1px solid rgb(201 164 92/.55); border-radius: 20px;
+  background: radial-gradient(460px 220px at 108% -20%, rgb(201 164 92/.55), transparent 62%),
+    linear-gradient(155deg,#3a2a12,#171006 68%); }
+.g-promo__slide--img { padding: 0; overflow: hidden; }
+.g-promo__slide--img img { width: 100%; height: 100%; min-height: 132px; max-height: 190px; object-fit: cover; display: block; }
+.g-promo__eyebrow { font-size: 11px; font-weight: 800; letter-spacing: .2em; color: #c9a45c; }
+.g-promo__deal { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; font-size: 19px; }
+.g-promo__deal strong { font-size: clamp(26px,8vw,36px); color: #fff3d6; line-height: 1.1; }
+.g-promo__arrow { color: #c9a45c; font-weight: 900; letter-spacing: -.1em; }
+.g-promo__bonus { color: #e8cf9a; }
+.g-promo__hint { color: rgb(243 226 184/.85); line-height: 1.5; }
+.g-promo__dots { display: flex; justify-content: center; gap: 6px; margin-top: 10px; }
+.g-promo__dot { width: 7px; height: 7px; border-radius: 99px; background: rgb(201 164 92/.35); transition: width .25s, background .25s; }
+.g-promo__dot.is-on { width: 20px; background: #c9a45c; }
+
+/* each button is an image tile: big pictogram (or admin photo) + label under it */
+.g-tilebtn { min-height: 136px; gap: 6px; }
+.g-tileart { width: 62px; height: 62px; flex: none; color: #211806; }
+.g-tileart--small { width: 34px; height: 34px; color: #e8cf9a; }
+.g-tilebtn__img { width: 72px; height: 62px; object-fit: contain; flex: none; }
+.g-tilebtn--big { justify-content: space-between; min-height: 104px; }
+.g-tilebtn--big .g-tileart { width: 84px; height: 84px; }
+.g-tilebtn--big .g-tilebtn__img { width: 110px; height: 84px; object-fit: cover; border-radius: 12px; }
