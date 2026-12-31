@@ -32,6 +32,7 @@ import {
 } from './admin.ts';
 import { createPrinter, deletePrinter, listPrinters, updatePrinter } from './printers.ts';
 import { createCompany, listCompanies, recentOps, setCompanyActive } from './platform.ts';
+import { ensureTestTenant } from './test-tenant.ts';
 import { logEvent, Metrics, RateLimiter, selfHeal } from './ops.ts';
 import { createLead, listLeads, updateLead } from './leads.ts';
 import { buildAssetManifest } from './static-assets.ts';
@@ -423,6 +424,8 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
     await setCompanyActive(db, decodeURIComponent(params[0]), body.active !== false);
     return { ok: true };
   });
+  // Safe training tenant (unlisted, own data, random PINs returned once). Platform-key gated like all /platform/*.
+  route('POST', '/platform/test-tenant', false, ({ db }) => ensureTestTenant(db));
   route('GET', '/platform/ops', false, ({ db, query }) => recentOps(db, num(query.get('limit') ?? 200), query.get('level') ?? undefined));
   route('GET', '/platform/metrics', false, () => metrics.snapshot());
   route('POST', '/platform/selfheal', false, ({ db }) => selfHeal(db));
