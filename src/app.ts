@@ -468,7 +468,10 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
     // Customer app: every /g/... address (venue, store, table QR) is the same single page; it routes itself.
     const isGuestPage = pathname === '/g' || pathname.startsWith('/g/');
     const isSitePage = pathname === '/site' || pathname === '/site/';
-    const rel = isGuestPage ? 'guest/index.html' : isSitePage ? 'site/index.html' : normalize(pathname === '/' ? '/index.html' : pathname).replace(/^([/\\])+/, '');
+    // Staff/admin entry (also opened from the WeChat mini program's 商家后台 button): same POS shell,
+    // app.js lands on the Admin tab after the normal company/username/PIN login.
+    const isAdminPage = pathname === '/admin' || pathname === '/admin/';
+    const rel = isGuestPage ? 'guest/index.html' : isSitePage ? 'site/index.html' : isAdminPage ? 'index.html' : normalize(pathname === '/' ? '/index.html' : pathname).replace(/^([/\\])+/, '');
     const file = join(PUBLIC_DIR, rel);
     if (!file.startsWith(PUBLIC_DIR) || !existsSync(file) || !statSync(file).isFile()) throw new DomainError('not found', 404);
     // The service worker carries the asset list and a content version, so any changed file changes sw.js and triggers an update.

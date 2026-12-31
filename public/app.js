@@ -58,10 +58,15 @@ let unmountSyncPill = null;
 let stores = [];
 
 const visibleTabs = () => TABS.filter((tab) => (!tab.perm || can(tab.perm)) && (!tab.module || hasModule(tab.module)));
+// /admin (zhaocaimao.work/admin, linked from the WeChat mini program) opens straight on Admin
+// once signed in; roles without admin.write fall back to their first visible tab.
+const ADMIN_ENTRY = /^\/admin\/?$/.test(location.pathname);
 const currentTabId = () => {
   const id = location.hash.slice(1);
   const tabs = visibleTabs();
-  return tabs.some((x) => x.id === id) ? id : tabs[0].id;
+  if (tabs.some((x) => x.id === id)) return id;
+  if (ADMIN_ENTRY && tabs.some((x) => x.id === 'admin')) return 'admin';
+  return tabs[0].id;
 };
 
 const langToggle = () => html`<div class="lang" role="group" aria-label="${t('lang.label')}">
