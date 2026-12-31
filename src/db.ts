@@ -973,6 +973,22 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
         mime TEXT NOT NULL, data TEXT NOT NULL, updated_at BIGINT NOT NULL)`,
     ],
   },
+  {
+    // Max WeChat profile: WeChat gives no DOB/gender/region silently
+    // (getUserProfile is anonymous since 2022); DOB/gender/region come from
+    // front-page pickers, language auto from wx.getAppBaseInfo.
+    id: 41,
+    statements: [
+      'ALTER TABLE customers ADD COLUMN IF NOT EXISTS dob TEXT',
+      "ALTER TABLE customers ADD COLUMN IF NOT EXISTS gender TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE customers ADD COLUMN IF NOT EXISTS region TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE customers ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT ''",
+      'ALTER TABLE crm_contacts ADD COLUMN IF NOT EXISTS dob TEXT',
+      "ALTER TABLE crm_contacts ADD COLUMN IF NOT EXISTS gender TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE crm_contacts ADD COLUMN IF NOT EXISTS region TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE crm_contacts ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT ''",
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {

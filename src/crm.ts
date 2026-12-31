@@ -26,6 +26,7 @@ export const CRM_CHANNELS: CrmChannel[] = ['wechat', 'sms', 'email'];
 export interface CrmConsent { wechat?: boolean; sms?: boolean; email?: boolean }
 export interface CrmProfileInput {
   name?: unknown; email?: unknown; avatarUrl?: unknown;
+  dob?: unknown; gender?: unknown; region?: unknown; language?: unknown;
   consent?: CrmConsent;
   /** Subscribe-template grants from wx.requestSubscribeMessage: templateId -> accept/reject/ban. */
   subscribe?: Record<string, string>;
@@ -68,6 +69,19 @@ async function tenantIdByCode(db: Db, company: unknown): Promise<number | null> 
 export const isPlaceholderName = (name: unknown): boolean =>
   typeof name !== 'string' || !name.trim() || /^会员\d{4}$/.test(name.trim()) || /^微信会员/.test(name.trim());
 
+export function cleanDob(v: unknown): string | null {
+  const s = typeof v === 'string' ? v.trim() : '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return null;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  if (d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) return null;
+  const now = new Date(); const age = now.getUTCFullYear() - +m[1];
+  return d.getTime() <= now.getTime() && age <= 120 ? s : null;
+}
+export const cleanGender = (v: unknown): string =>
+  ['male','female','other'].includes(String(v)) ? String(v) : '';
+const cleanText = (v: unknown, max: number): string =>
+  typeof v === 'string' ? v.trim().slice(0, max) : '';
 const CN_MOBILE = /^1[3-9]\d{9}$/;
 const cleanPhone = (v: unknown): string | null => {
   const s = typeof v === 'string' ? v.replace(/[\s\-().]/g, '').replace(/^\+?86(?=1\d{10}$)/, '') : '';
@@ -86,10 +100,10 @@ const cleanPhone = (v: unknown): string | null => {
  */
 export async function backfillCustomerProfile(db: Db, customerId: number): Promise<void> {
   const c = await db.one(
-    'SELECT display_name, phone, email, email_verified_at, avatar_url FROM customers WHERE id = ?', [customerId]);
+    'SELECT display_name, phone, email, email_verified_at, avatar_url, dob, gender, region, language FROM customers WHERE id = ?', [customerId]);
   if (!c) return;
   const contacts = await db.all(
-    `SELECT name, phone, email, email_verified_at, avatar_url FROM crm_contacts
+    `SELECT name, phone, email, email_verified_at, avatar_url, dob, gender, region, language FROM crm_contacts
      WHERE customer_id = ? ORDER BY last_seen_at DESC`, [customerId]).catch(() => []);
   const staff = await db.one(
     `SELECT e.name, e.phone FROM employees e WHERE e.customer_id = ?
@@ -109,6 +123,10 @@ export async function backfillCustomerProfile(db: Db, customerId: number): Promi
     .find((n) => typeof n === 'string' && n.trim() && !isPlaceholderName(n))?.trim().slice(0, MAX_NAME);
   const emailRow = contacts.find((x: any) => x.email);
   const avatar = c.avatar_url || contacts.find((x: any) => x.avatar_url)?.avatar_url || '';
+  const dob = cleanDob(c.dob) ?? contacts.map((x: any) => cleanDob(x.dob)).find(Boolean) ?? null;
+  const gender = cleanGender(c.gender) || contacts.map((x: any) => cleanGender(x.gender)).find(Boolean) || '';
+  const region = c.region || contacts.find((x: any) => x.region)?.region || '';
+  const language = c.language || contacts.find((x: any) => x.language)?.language || '';
   const openid = (await db.one(
     "SELECT subject FROM customer_identities WHERE customer_id = ? AND provider = 'wechat' ORDER BY id LIMIT 1",
     [customerId]).catch(() => null))?.subject as string | undefined;
@@ -123,17 +141,23 @@ export async function backfillCustomerProfile(db: Db, customerId: number): Promi
   }
   await db.run(
     `UPDATE customers SET display_name = ?, phone = ?, email = COALESCE(email, ?),
-       email_verified_at = COALESCE(email_verified_at, ?), avatar_url = ?
+       email_verified_at = COALESCE(email_verified_at, ?), avatar_url = ?,
+       dob = COALESCE(dob, ?), gender = CASE WHEN gender = '' THEN ? ELSE gender END,
+       region = CASE WHEN region = '' THEN ? ELSE region END,
+       language = CASE WHEN language = '' THEN ? ELSE language END
      WHERE id = ?`,
-    [name, phone, emailRow?.email ?? null, emailRow?.email_verified_at ?? null, avatar, customerId]);
+    [name, phone, emailRow?.email ?? null, emailRow?.email_verified_at ?? null, avatar, dob, gender, region, language, customerId]);
   // Every venue contact of this person shows the same completed profile.
   await db.run(
     `UPDATE crm_contacts SET name = CASE WHEN ? <> '' THEN ? ELSE name END,
        phone = COALESCE(?, phone), email = COALESCE(email, ?),
        email_verified_at = COALESCE(email_verified_at, ?),
-       avatar_url = CASE WHEN ? <> '' THEN ? ELSE avatar_url END
+       avatar_url = CASE WHEN ? <> '' THEN ? ELSE avatar_url END,
+       dob = COALESCE(dob, ?), gender = CASE WHEN gender = '' THEN ? ELSE gender END,
+       region = CASE WHEN region = '' THEN ? ELSE region END,
+       language = CASE WHEN language = '' THEN ? ELSE language END
      WHERE customer_id = ?`,
-    [name, name, phone, emailRow?.email ?? null, emailRow?.email_verified_at ?? null, avatar, avatar, customerId])
+    [name, name, phone, emailRow?.email ?? null, emailRow?.email_verified_at ?? null, avatar, avatar, dob, gender, region, language, customerId])
     .catch(() => { /* pre-migration-40 database in a test double */ });
 }
 
@@ -151,7 +175,7 @@ export async function recordCrmContact(
   const tenantId = opts.tenantId !== undefined ? opts.tenantId : await tenantIdByCode(db, opts.company);
   await backfillCustomerProfile(db, customerId);
   const c = await db.one(
-    `SELECT cu.display_name, cu.phone, cu.email, cu.email_verified_at, cu.avatar_url,
+    `SELECT cu.display_name, cu.phone, cu.email, cu.email_verified_at, cu.avatar_url, cu.dob, cu.gender, cu.region, cu.language,
             (SELECT subject FROM customer_identities WHERE customer_id = cu.id AND provider = 'wechat' ORDER BY id LIMIT 1) AS openid,
             (SELECT union_id FROM customer_identities WHERE customer_id = cu.id AND provider = 'wechat' ORDER BY id LIMIT 1) AS union_id
      FROM customers cu WHERE cu.id = ?`, [customerId]);
@@ -182,26 +206,30 @@ export async function recordCrmContact(
       emailVerifiedAt: c.email_verified_at ?? existing?.email_verified_at ?? platform?.email_verified_at ?? null,
       openid: c.openid ?? existing?.wechat_openid ?? platform?.wechat_openid ?? null,
       unionId: c.union_id ?? existing?.wechat_unionid ?? platform?.wechat_unionid ?? null,
+      dob: cleanDob(c.dob) ?? cleanDob(existing?.dob) ?? cleanDob(platform?.dob) ?? null,
+      gender: cleanGender(c.gender) || cleanGender(existing?.gender) || cleanGender(platform?.gender),
+      region: c.region || existing?.region || platform?.region || '',
+      language: c.language || existing?.language || platform?.language || '',
       wechat: pick('wechat'), sms: pick('sms'), emailConsent: pick('email'),
     };
     const consentAt = consent ? now : (existing?.consent_at ?? platform?.consent_at ?? null);
     if (existing) {
       await t.run(
         `UPDATE crm_contacts SET name = ?, avatar_url = ?, phone = ?, email = ?, email_verified_at = ?, wechat_openid = ?,
-           wechat_unionid = ?, consent_wechat = ?, consent_sms = ?, consent_email = ?, consent_at = ?,
+           wechat_unionid = ?, dob = ?, gender = ?, region = ?, language = ?, consent_wechat = ?, consent_sms = ?, consent_email = ?, consent_at = ?,
            source = CASE WHEN ? <> '' THEN ? ELSE source END, updated_at = ?, last_seen_at = ?
          WHERE id = ?`,
         [values.name, values.avatarUrl, values.phone, values.email, values.emailVerifiedAt, values.openid, values.unionId,
-          values.wechat, values.sms, values.emailConsent, consentAt,
+          values.dob, values.gender, values.region, values.language, values.wechat, values.sms, values.emailConsent, consentAt,
           opts.source ?? '', opts.source ?? '', now, now, existing.id]);
     } else {
       await t.run(
         `INSERT INTO crm_contacts (tenant_id, customer_id, name, avatar_url, phone, email, email_verified_at,
-           wechat_openid, wechat_unionid, source, consent_wechat, consent_sms, consent_email, consent_at,
+           wechat_openid, wechat_unionid, dob, gender, region, language, source, consent_wechat, consent_sms, consent_email, consent_at,
            created_at, updated_at, last_seen_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [tenantId, customerId, values.name, values.avatarUrl, values.phone, values.email, values.emailVerifiedAt,
-          values.openid, values.unionId, opts.source ?? '', values.wechat, values.sms, values.emailConsent,
+          values.openid, values.unionId, values.dob, values.gender, values.region, values.language, opts.source ?? '', values.wechat, values.sms, values.emailConsent,
           consentAt, now, now, now]);
     }
   });
@@ -216,11 +244,12 @@ export async function crmProfile(db: Db, customerId: number, company?: unknown) 
       ? 'SELECT * FROM crm_contacts WHERE customer_id = ? ORDER BY (tenant_id IS NULL) DESC, last_seen_at DESC LIMIT 1'
       : 'SELECT * FROM crm_contacts WHERE customer_id = ? AND (tenant_id = ? OR tenant_id IS NULL) ORDER BY (tenant_id IS NULL) ASC LIMIT 1',
     tenantId === null ? [customerId] : [customerId, tenantId]);
-  const c = await db.one('SELECT display_name, phone, email, email_verified_at, avatar_url FROM customers WHERE id = ?', [customerId]);
+  const c = await db.one('SELECT display_name, phone, email, email_verified_at, avatar_url, dob, gender, region, language FROM customers WHERE id = ?', [customerId]);
   return {
     name: c?.display_name ?? '', phone: c?.phone ?? null,
     email: c?.email ?? null, emailVerified: Boolean(c?.email_verified_at),
-    avatarUrl: c?.avatar_url ?? '',
+    avatarUrl: c?.avatar_url ?? '', dob: c?.dob ?? null, gender: c?.gender ?? '',
+    region: c?.region ?? '', language: c?.language ?? '',
     wechatId: contact?.wechat_openid ?? null,
     consent: {
       wechat: Boolean(contact?.consent_wechat), sms: Boolean(contact?.consent_sms), email: Boolean(contact?.consent_email),
@@ -230,6 +259,7 @@ export async function crmProfile(db: Db, customerId: number, company?: unknown) 
       ...(!c?.avatar_url ? ['avatar'] : []),
       ...(!c?.phone ? ['phone'] : []),
       ...(!c?.email ? ['email'] : !c?.email_verified_at ? ['emailVerify'] : []),
+      ...(!c?.dob ? ['dob'] : []),
     ],
   };
 }
@@ -249,6 +279,15 @@ export async function saveCrmProfile(db: Db, customerId: number, company: unknow
       await db.run('UPDATE customers SET email = ?, email_verified_at = NULL WHERE id = ?', [email, customerId]);
     }
   }
+  const dob = cleanDob(input.dob);
+  if (input.dob !== undefined && String(input.dob).trim() !== '' && !dob) throw new DomainError('enter a valid date of birth', 422);
+  if (dob) await db.run('UPDATE customers SET dob = ? WHERE id = ?', [dob, customerId]);
+  const gender = cleanGender(input.gender);
+  if (gender) await db.run('UPDATE customers SET gender = ? WHERE id = ?', [gender, customerId]);
+  const region = cleanText(input.region, 80);
+  if (region) await db.run('UPDATE customers SET region = ? WHERE id = ?', [region, customerId]);
+  const language = cleanText(input.language, 20);
+  if (language) await db.run('UPDATE customers SET language = ? WHERE id = ?', [language, customerId]);
   if (input.subscribe && typeof input.subscribe === 'object') {
     for (const [templateId, result] of Object.entries(input.subscribe)) {
       if (result !== 'accept' || !/^[A-Za-z0-9_-]{8,80}$/.test(templateId)) continue;
@@ -356,7 +395,7 @@ export function listCrmContacts(db: Db, actor: Actor, search = '') {
   const q = `%${search.trim()}%`;
   return db.all(
     `SELECT id, customer_id AS "customerId", name, avatar_url AS "avatarUrl", phone, email, email_verified_at AS "emailVerifiedAt",
-            wechat_openid AS "wechatId", wechat_unionid AS "wechatUnionId", source,
+            wechat_openid AS "wechatId", wechat_unionid AS "wechatUnionId", dob, gender, region, language, source,
             consent_wechat AS "consentWechat", consent_sms AS "consentSms", consent_email AS "consentEmail",
             created_at AS "createdAt", last_seen_at AS "lastSeenAt"
      FROM crm_contacts WHERE tenant_id = ?

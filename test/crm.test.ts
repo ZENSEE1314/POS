@@ -76,7 +76,7 @@ test('one-tap sign-up: tick consent + phone auto-captures openid, phone and name
   assert.equal(r.status, 200);
   assert.equal(r.json.crm.phone, '13800138099');
   assert.equal(r.json.crm.name, '会员8099', 'auto name from phone tail, no form shown');
-  assert.deepEqual(r.json.crm.missing, ['name', 'avatar', 'email'], 'placeholder name + avatar + email still to capture');
+  assert.deepEqual(r.json.crm.missing, ['name', 'avatar', 'email', 'dob'], 'placeholder name + avatar + email still to capture');
   const contacts = (await call('GET', '/api/crm/contacts', undefined, manager)).json;
   const mine = contacts.find((c: any) => c.phone === '13800138099');
   assert.ok(mine, 'one-tap contact in CRM');
@@ -169,4 +169,23 @@ test('avatar upload shows in crm profile and serves the image', async () => {
   assert.equal(img.headers.get('content-type'), 'image/png');
   const contacts = (await call('GET', '/api/crm/contacts', undefined, manager)).json;
   assert.ok(contacts.find((c: any) => c.wechatId === login.json.crm.wechatId)?.avatarUrl, 'avatar in Admin CRM');
+});
+
+test('dob gender region language captured into CRM, bad dob rejected', async () => {
+  const r = await call('POST', '/api/guest/mp/login', {
+    code: 'crm-dob-1', company: 'doloruu',
+    profile: { name: '阿强', dob: '1990-05-20', gender: 'male', region: '广东省 深圳市 南山区', language: 'zh_CN',
+      consent: { wechat: true, sms: true, email: true } },
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.crm.dob, '1990-05-20');
+  assert.equal(r.json.crm.gender, 'male');
+  assert.equal(r.json.crm.region, '广东省 深圳市 南山区');
+  assert.equal(r.json.crm.language, 'zh_CN');
+  assert.ok(!r.json.crm.missing.includes('dob'));
+  const mine = (await call('GET', '/api/crm/contacts', undefined, manager)).json
+    .find((c: any) => c.wechatId === r.json.crm.wechatId);
+  assert.equal(mine.dob, '1990-05-20'); assert.equal(mine.gender, 'male');
+  const bad = await call('POST', '/api/guest/me/crm', { company: 'doloruu', dob: '2999-01-01' }, r.json.token);
+  assert.equal(bad.status, 422);
 });
