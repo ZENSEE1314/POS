@@ -64,6 +64,26 @@ test('getPhoneNumber consent records the verified phone', async () => {
   assert.ok(!r.json.crm.missing.includes('phone'));
 });
 
+test('one-tap sign-up: tick consent + phone auto-captures openid, phone and name, email optional', async () => {
+  const login = await call('POST', '/api/guest/mp/login', {
+    code: 'crm-onetap-1', company: 'doloruu',
+    profile: { consent: { wechat: true, sms: true, email: true } },
+  });
+  assert.equal(login.status, 200);
+  assert.ok(login.json.crm.wechatId.startsWith('mock-mp-'));
+  assert.deepEqual(login.json.crm.consent, { wechat: true, sms: true, email: true });
+  const r = await call('POST', '/api/guest/mp/phone', { code: 'phone:13800138099', company: 'doloruu' }, login.json.token);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.crm.phone, '13800138099');
+  assert.equal(r.json.crm.name, '会员8099', 'auto name from phone tail, no form shown');
+  assert.deepEqual(r.json.crm.missing, ['email'], 'only email left, optional later');
+  const contacts = (await call('GET', '/api/crm/contacts', undefined, manager)).json;
+  const mine = contacts.find((c: any) => c.phone === '13800138099');
+  assert.ok(mine, 'one-tap contact in CRM');
+  assert.equal(mine.name, '会员8099');
+  assert.equal(mine.consentSms, true);
+});
+
 test('email verification code marks the email verified', async () => {
   const login = await call('POST', '/api/guest/mp/login', { code: 'crm-user-3', company: 'doloruu' });
   const token = login.json.token;
