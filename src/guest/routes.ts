@@ -271,6 +271,12 @@ export function registerGuestRoutes(route: RouteFn, deps: GuestDeps): void {
     try { phone = parseGuestPhone(await miniProgram.getPhoneNumber(body.code)); }
     catch (e) { throw new DomainError(e instanceof DomainError ? e.message : 'could not get your WeChat phone number, please try again', 502); }
     const customer = await linkVerifiedPhone(db, id, token, phone);
+    // One-tap sign-up shows no form and WeChat gives no nickname, so auto-name
+    // from the verified phone tail until the guest/admin sets a real name.
+    if (!customer.name) {
+      customer.name = `会员${phone.slice(-4)}`;
+      await db.run("UPDATE customers SET display_name = ? WHERE id = ? AND display_name = ''", [customer.name, customer.id]);
+    }
     await recordCrmContact(db, customer.id, { company: body.company, source: 'wechat-signup' });
     return { customer, crm: await crmProfile(db, customer.id, body.company) };
   }));
