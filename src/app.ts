@@ -62,6 +62,8 @@ const SIGNUPS_PER_HOUR = 5;
 /** Sales-website forms per IP per hour: enough for a team sharing one office line, too few to flood the lead list. */
 const LEADS_PER_HOUR = 10;
 const SECURITY_HEADERS = {
+  // Browsers only honour HSTS over HTTPS, so sending it on a plain-http dev/LAN origin is a no-op.
+  'Strict-Transport-Security': 'max-age=31536000',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
@@ -88,6 +90,21 @@ async function readRaw(req: IncomingMessage): Promise<string> {
 function send(res: ServerResponse, status: number, body: unknown, contentType = 'application/json', extra: Record<string, string> = {}): void {
   res.writeHead(status, { 'Content-Type': contentType, ...SECURITY_HEADERS, ...extra });
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+}
+
+/**
+ * Client address for rate limiting. Behind the production proxy the real client is the LAST
+ * X-Forwarded-For entry (the proxy appends it; anything left of it is client-controlled).
+ * That only holds while the app port is reachable solely through that proxy: if the port is
+ * ever exposed directly, set TRUST_PROXY=0 so a forged X-Forwarded-For cannot rotate the
+ * login/OTP/API rate-limit buckets. Default keeps the proxied behaviour.
+ */
+export function clientIp(forwardedFor: string | string[] | undefined, remoteAddress: string | undefined, trustProxy: boolean): string {
+  if (trustProxy && forwardedFor) {
+    const last = String(forwardedFor).split(',').pop()!.trim();
+    if (last) return last;
+  }
+  return remoteAddress ?? '';
 }
 
 function sameSecret(a: string | undefined, b: string | undefined): boolean {
@@ -468,9 +485,7 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
     } catch {
       return send(res, 400, { error: 'malformed url' });
     }
-    // The proxy appends the real client address on the right; anything to its left is client-controlled and would let
-    // an attacker dodge the login lockout by rotating a fake X-Forwarded-For.
-    const ip = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '').split(',').pop()!.trim();
+    const ip = clientIp(req.headers['x-forwarded-for'], req.socket.remoteAddress, env.TRUST_PROXY !== '0');
     let status = 200;
     // Constant until a route matches, so random 404 urls cannot grow the metrics maps without bound.
     let routeKey = `${req.method} ${url.pathname.startsWith('/api/') ? '/api/(unmatched)' : url.pathname.startsWith('/platform/') ? '/platform/(unmatched)' : '(static)'}`;
