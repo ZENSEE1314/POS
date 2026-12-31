@@ -894,6 +894,14 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       'CREATE INDEX IF NOT EXISTS customers_referred_by_employee ON customers (referred_by_employee_id) WHERE referred_by_employee_id IS NOT NULL',
     ],
   },
+  {
+    // Pending 商家后台 screen polls for approval and auto-logs in (no reopen).
+    id: 37,
+    statements: [
+      'ALTER TABLE staff_mp_codes DROP CONSTRAINT IF EXISTS staff_mp_codes_kind_check',
+      "ALTER TABLE staff_mp_codes ADD CONSTRAINT staff_mp_codes_kind_check CHECK (kind IN ('session','bind','poll'))",
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {

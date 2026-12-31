@@ -109,11 +109,11 @@ async function sessionForEmployee(db: Db, e: any): Promise<{ token: string; acto
 const MP_CODE_TTL_MS = 5 * 60 * 1000;
 const mpCodeHash = (code: string) => createHash('sha256').update(code).digest('hex');
 
-async function issueMpCode(db: Db, kind: 'session' | 'bind', appId: string, openid: string, employeeId?: number): Promise<string> {
+async function issueMpCode(db: Db, kind: 'session' | 'bind' | 'poll', appId: string, openid: string, employeeId?: number, ttlMs = MP_CODE_TTL_MS): Promise<string> {
   const code = randomBytes(24).toString('hex');
   await db.run('DELETE FROM staff_mp_codes WHERE expires_at <= ?', [Date.now()]);
   await db.run('INSERT INTO staff_mp_codes (code_hash, kind, employee_id, appid, openid, expires_at) VALUES (?,?,?,?,?,?)',
-    [mpCodeHash(code), kind, employeeId ?? null, appId, openid, Date.now() + MP_CODE_TTL_MS]);
+    [mpCodeHash(code), kind, employeeId ?? null, appId, openid, Date.now() + ttlMs]);
   return code;
 }
 
@@ -151,19 +151,32 @@ async function ensureCustomer(db: Db, appId: string, openid: string): Promise<nu
   });
 }
 /** Same WeChat user asks for staff role: pending request, admin approval only. No second ID/PIN. */
-export async function requestStaffMp(db: Db, code: string, name: string): Promise<{status:string}> {
+export async function requestStaffMp(db: Db, code: string, name: string): Promise<{status:string; pollCode:string}> {
   if (typeof code!=='string'||!/^[0-9a-f]{48}$/.test(code)) throw new DomainError('invalid code',401);
   const row=await db.one("DELETE FROM staff_mp_codes WHERE code_hash=? AND kind='bind' AND expires_at>? RETURNING appid,openid",[mpCodeHash(code),Date.now()]);
   if(!row) throw new DomainError('code expired, reopen 商家后台',401);
-  if(await db.one('SELECT id FROM employees WHERE wechat_mp_appid=? AND wechat_mp_openid=?',[row.appid,row.openid])) return {status:'approved'};
+  const pollCode=await issueMpCode(db,'poll',row.appid,row.openid,undefined,24*60*60*1000);
+  if(await db.one('SELECT id FROM employees WHERE wechat_mp_appid=? AND wechat_mp_openid=? AND active',[row.appid,row.openid])) return {status:'approved',pollCode};
   const pending=await db.one("SELECT id FROM staff_joins WHERE wechat_mp_appid=? AND wechat_mp_openid=? AND status='pending'",[row.appid,row.openid]);
-  if(pending) return {status:'pending'};
+  if(pending) return {status:'pending',pollCode};
   const customerId=await ensureCustomer(db,row.appid,row.openid);
   const clean=(name||'').trim().slice(0,60)||'WeChat user';
   const username='wx'+createHash('sha256').update(row.appid+row.openid).digest('hex').slice(0,12);
   await db.run(`INSERT INTO staff_joins (name,username,phone,pin_hash,status,created_at,customer_id,wechat_mp_appid,wechat_mp_openid)
     VALUES (?,?,?,?,'pending',?,?,?,?)`,[clean,username,'',hashPin(randomBytes(18).toString('hex')),Date.now(),customerId,row.appid,row.openid]);
-  return {status:'pending'};
+  return {status:'pending',pollCode};
+}
+/** Pending screen polls this: still waiting, rejected, or approved -> session (poll code consumed). */
+export async function staffMpStatus(db: Db, code: string): Promise<{status:string; token?:string; actor?:Actor}> {
+  if (typeof code!=='string'||!/^[0-9a-f]{48}$/.test(code)) throw new DomainError('invalid code',401);
+  const row=await db.one("SELECT appid,openid FROM staff_mp_codes WHERE code_hash=? AND kind='poll' AND expires_at>?",[mpCodeHash(code),Date.now()]);
+  if(!row) throw new DomainError('code expired, reopen 商家后台',401);
+  const e=await db.one(`SELECT e.* FROM employees e JOIN tenants t ON t.id=e.tenant_id
+    WHERE e.wechat_mp_appid=? AND e.wechat_mp_openid=? AND e.active AND t.active`,[row.appid,row.openid]);
+  if(e){ await db.run("DELETE FROM staff_mp_codes WHERE code_hash=? AND kind='poll'",[mpCodeHash(code)]);
+    const sess=await sessionForEmployee(db,e); return {status:'approved',...sess}; }
+  const j=await db.one("SELECT status FROM staff_joins WHERE wechat_mp_appid=? AND wechat_mp_openid=? ORDER BY id DESC LIMIT 1",[row.appid,row.openid]);
+  return {status: j?.status==='rejected' ? 'rejected' : 'pending'};
 }
 export async function bindStaffMp(db: Db, actor: Actor, code: string): Promise<{ ok: true }> {
   if (typeof code !== 'string' || !/^[0-9a-f]{48}$/.test(code)) throw new DomainError('invalid code', 401);

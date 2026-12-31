@@ -90,9 +90,9 @@ function renderLogin(prefill = {}) {
     <section class="login__card panel" aria-labelledby="login-title">
       <p class="login__eyebrow">${t('app.tagline')}</p>
       <h1 id="login-title" class="login__title">${t('app.name')}</h1>
-      <p class="form-note">点下面用微信登录。第一次会发申请给管理员，批准后重新打开商家后台就自动登录，不用用户名和 PIN。<br>Tap to sign in with WeChat. First time sends a request; once an admin approves, reopening 商家后台 signs you in automatically.</p>
+      <p class="form-note">点下面用微信登录。第一次会发申请给管理员，批准后自动登录，不用用户名和 PIN。<br>Tap to sign in with WeChat. First time sends a request; once an admin approves, you are signed in automatically.</p>
       <p id="login-error" class="form-error" role="alert" hidden></p>
-      <button type="button" class="btn btn--primary btn--block" data-action="mpRequest">微信登录 · Sign in with WeChat</button>
+      <button type="button" class="btn btn--primary btn--block" data-action="mpRequest">微信注册/登录 · Sign up with WeChat</button>
     </section></main>`);
     return;
   }
@@ -366,12 +366,31 @@ async function boot() {
     click: { mpRequest: async (el) => {
       el.disabled = true;
       try {
-        await post('/api/mp/staff/request', { code: MP_BIND_CODE, name: '' });
+        const r = await post('/api/mp/staff/request', { code: MP_BIND_CODE, name: '' });
         setHtml(appEl, html`<main class="login" id="main"><section class="login__card panel">
           <p class="login__eyebrow">${t('app.tagline')}</p>
           <h1 class="login__title">等管理员批准</h1>
-          <p class="form-note">申请已发。管理员批准后，重新打开商家后台就自动登录。<br>Request sent. Once an admin approves, reopen 商家后台 to sign in automatically.</p>
+          <p class="form-note" id="mp-pending-note">申请已发。管理员批准后，这里会自动登录，不用重新打开。<br>Request sent. Once an admin approves, this page signs you in automatically — no need to reopen.</p>
         </section></main>`);
+        // Poll for approval so the user never sits on a stale pending screen.
+        if (r.pollCode) {
+          const poll = async () => {
+            try {
+              const st = await post('/api/mp/staff/status', { code: r.pollCode });
+              if (st.status === 'approved' && st.token) {
+                saveToken(st.token); app.actor = st.actor;
+                history.replaceState(null, '', location.pathname);
+                await enterApp(); return;
+              }
+              if (st.status === 'rejected') {
+                document.getElementById('mp-pending-note').textContent = '申请未通过，请联系管理员。Request not approved — please ask your admin.';
+                return;
+              }
+            } catch { /* transient: keep polling */ }
+            setTimeout(poll, 3000);
+          };
+          setTimeout(poll, 1500);
+        }
       } catch (e) { notifyError(e); el.disabled = false; }
     }, lang: changeLang, logout, signup: openSignup, join: () => openJoinDialog(partnerRef() ?? ''), syncPanel: openSyncPanel, printSettings: openPrintDialog, ...clockActions },
     change: { switchStore },

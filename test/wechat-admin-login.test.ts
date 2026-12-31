@@ -57,6 +57,10 @@ test('same WeChat guest clicks sign in, admin approves, then auto-login as admin
   // Just click: no name, no username, no PIN — the click sends the pending request.
   const req = await call('POST', '/api/mp/staff/request', { code: first.json.code, name: '' });
   assert.equal(req.json.status, 'pending');
+  assert.ok(req.json.pollCode);
+  // Pending screen polls: still waiting before approval.
+  const waiting = await call('POST', '/api/mp/staff/status', { code: req.json.pollCode });
+  assert.equal(waiting.json.status, 'pending'); assert.equal(waiting.json.token, undefined);
   const again = await call('POST', '/api/mp/admin/login', { code: 'staff-wx-3' });
   assert.equal(again.json.status, 'pending'); assert.equal(again.json.bound, false);
   const owner = await call('POST', '/api/login', { username: 'owner', pin: DEMO_PINS.owner });
@@ -65,6 +69,13 @@ test('same WeChat guest clicks sign in, admin approves, then auto-login as admin
   assert.ok(j); assert.equal(j.defaultRole, 'owner');
   // Approve with no role picked: approved testing IDs are admin (owner) for now.
   assert.equal((await call('POST', `/api/joins/${j.id}/approve`, {}, owner.json.token)).status, 200);
+  // Same pending screen now auto-logs in via poll, no reopen / no new wx code.
+  const polled = await call('POST', '/api/mp/staff/status', { code: req.json.pollCode });
+  assert.equal(polled.json.status, 'approved');
+  assert.equal(polled.json.actor.role, 'owner');
+  assert.equal((await call('GET', '/api/me', undefined, polled.json.token)).status, 200);
+  // Poll code consumed once approved.
+  assert.equal((await call('POST', '/api/mp/staff/status', { code: req.json.pollCode })).status, 401);
   const bound = await call('POST', '/api/mp/admin/login', { code: 'staff-wx-3' });
   assert.equal(bound.json.bound, true);
   const session = await call('POST', '/api/mp/admin/session', { code: bound.json.code });
