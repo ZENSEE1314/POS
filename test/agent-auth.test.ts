@@ -727,6 +727,14 @@ test('signup when open creates a working company; validation and duplicates beha
   assert.equal((await call('POST', '/api/signup', { ...SIGNUP_COMPANY, code: 'x' }, undefined, { 'x-forwarded-for': freshIp() })).status, 422);
 });
 
+test('signup partner/channel code is optional: blank and whitespace mean direct signup', async () => {
+  for (const [code, partnerCode] of [['blank-partner-co', ''], ['space-partner-co', '   ']] as const) {
+    const r = await call('POST', '/api/signup', { ...SIGNUP_COMPANY, code, partnerCode }, undefined, { 'x-forwarded-for': freshIp() });
+    assert.equal(r.status, 200, r.text);
+    assert.equal((await db.one('SELECT reseller_id FROM tenants WHERE code = ?', [code]))!.reseller_id, null);
+  }
+});
+
 test('signup is rate limited to 5 per ip per hour', async () => {
   const app = await startApp(ENV);
   const ip = { 'x-forwarded-for': '203.0.113.140' };
