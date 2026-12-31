@@ -86,9 +86,66 @@ export async function login(db: Db, company: string, username: string, pin: stri
     if (!s) throw new DomainError("no accessible store", 403);
     chosen = s.id;
   }
+  return startStaffSession(db, e, chosen!);
+}
+
+async function startStaffSession(db: Db, e: any, storeId: number): Promise<{ token: string; actor: Actor }> {
   const token = randomBytes(24).toString("hex");
-  await db.run("INSERT INTO sessions (token, employee_id, store_id, expires_at) VALUES (?,?,?,?)", [hashSessionToken(token), e.id, chosen, Date.now() + SESSION_TTL_MS]);
-  return { token, actor: { id: e.id, name: e.name, role: e.role, tenantId: e.tenant_id, storeId: chosen! } };
+  await db.run("INSERT INTO sessions (token, employee_id, store_id, expires_at) VALUES (?,?,?,?)", [hashSessionToken(token), e.id, storeId, Date.now() + SESSION_TTL_MS]);
+  return { token, actor: { id: e.id, name: e.name, role: e.role, tenantId: e.tenant_id, storeId } };
+}
+
+async function sessionForEmployee(db: Db, e: any): Promise<{ token: string; actor: Actor }> {
+  let chosen: number | undefined = e.store_id ?? undefined;
+  if (chosen === undefined) {
+    const s = await db.one("SELECT id FROM stores WHERE tenant_id = ? AND active ORDER BY id LIMIT 1", [e.tenant_id]);
+    if (!s) throw new DomainError("no accessible store", 403);
+    chosen = s.id;
+  }
+  return startStaffSession(db, e, chosen);
+}
+
+// ---- Staff WeChat mini-program login (商家后台, no web ID+PIN after binding) ----
+const MP_CODE_TTL_MS = 5 * 60 * 1000;
+const mpCodeHash = (code: string) => createHash('sha256').update(code).digest('hex');
+
+async function issueMpCode(db: Db, kind: 'session' | 'bind', appId: string, openid: string, employeeId?: number): Promise<string> {
+  const code = randomBytes(24).toString('hex');
+  await db.run('DELETE FROM staff_mp_codes WHERE expires_at <= ?', [Date.now()]);
+  await db.run('INSERT INTO staff_mp_codes (code_hash, kind, employee_id, appid, openid, expires_at) VALUES (?,?,?,?,?,?)',
+    [mpCodeHash(code), kind, employeeId ?? null, appId, openid, Date.now() + MP_CODE_TTL_MS]);
+  return code;
+}
+
+/** wx.login profile -> bound staff: one-time session code for the web-view; unbound: one-time bind code. */
+export async function staffMpLogin(db: Db, appId: string, openid: string): Promise<{ bound: boolean; code: string }> {
+  const e = await db.one(
+    `SELECT e.* FROM employees e JOIN tenants t ON t.id = e.tenant_id
+     WHERE e.wechat_mp_appid = ? AND e.wechat_mp_openid = ? AND e.active AND t.active`, [appId, openid]);
+  if (e) return { bound: true, code: await issueMpCode(db, 'session', appId, openid, e.id) };
+  return { bound: false, code: await issueMpCode(db, 'bind', appId, openid) };
+}
+
+export async function exchangeStaffMpSession(db: Db, code: string): Promise<{ token: string; actor: Actor }> {
+  if (typeof code !== 'string' || !/^[0-9a-f]{48}$/.test(code)) throw new DomainError('invalid code', 401);
+  const row = await db.one("DELETE FROM staff_mp_codes WHERE code_hash = ? AND kind = 'session' AND expires_at > ? RETURNING employee_id", [mpCodeHash(code), Date.now()]);
+  if (!row) throw new DomainError('code expired, reopen 商家后台', 401);
+  const e = await db.one(
+    `SELECT e.* FROM employees e JOIN tenants t ON t.id = e.tenant_id WHERE e.id = ? AND e.active AND t.active`, [row.employee_id]);
+  if (!e) throw new DomainError('unauthenticated', 401);
+  return sessionForEmployee(db, e);
+}
+
+/** Signed-in staff binds this WeChat to their account (first 商家后台 open, ID+PIN once). */
+export async function bindStaffMp(db: Db, actor: Actor, code: string): Promise<{ ok: true }> {
+  if (typeof code !== 'string' || !/^[0-9a-f]{48}$/.test(code)) throw new DomainError('invalid code', 401);
+  const row = await db.one("DELETE FROM staff_mp_codes WHERE code_hash = ? AND kind = 'bind' AND expires_at > ? RETURNING appid, openid", [mpCodeHash(code), Date.now()]);
+  if (!row) throw new DomainError('bind code expired, reopen 商家后台', 401);
+  const other = await db.one('SELECT id FROM employees WHERE wechat_mp_appid = ? AND wechat_mp_openid = ? AND id <> ?', [row.appid, row.openid, actor.id]);
+  if (other) throw new DomainError('this WeChat is already bound to another staff account', 409);
+  await db.run('UPDATE employees SET wechat_mp_appid = ?, wechat_mp_openid = ?, wechat_mp_bound_at = ? WHERE id = ?',
+    [row.appid, row.openid, Date.now(), actor.id]);
+  return { ok: true };
 }
 
 export async function actorFromToken(db: Db, token: string | undefined): Promise<Actor> {

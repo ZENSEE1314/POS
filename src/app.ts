@@ -5,7 +5,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import type { Db } from './db.ts';
 import { audit, DomainError } from './db.ts';
-import { actorFromToken, can, hashSessionToken, isLiveSession, login, require_, switchStore, whoOf } from './auth.ts';
+import { actorFromToken, bindStaffMp, can, exchangeStaffMpSession, hashSessionToken, isLiveSession, login, require_, staffMpLogin, switchStore, whoOf } from './auth.ts';
 import type { Actor } from './auth.ts';
 import { addLine, attachMember, getBill, listOpenTableless, openCounterSale, openTable, payrollSummary, setDiscount, settleIfPaid, transferTable, voidLine } from './bills.ts';
 import { businessOf, requireModule, updateBusiness } from './business.ts';
@@ -153,6 +153,7 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
   const mockSecret = env.MOCK_PAY_SECRET ?? 'dev-mock-secret';
   const adminKey = env.PLATFORM_ADMIN_KEY;
   const signupOpen = env.SIGNUP_OPEN === '1';
+  const miniProgram = buildMiniProgramLogin(env);
   // WeChat mini-program business-domain verification: WeChat fetches https://<domain>/<file>.txt at the
   // domain root and compares the body byte for byte. The current file ships in public/; if WeChat ever
   // issues a new one, set WECHAT_MP_VERIFY_FILE + WECHAT_MP_VERIFY_CONTENT in the server env (Railway)
@@ -205,6 +206,26 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
       if (e instanceof DomainError && e.status === 401) await logEvent(db, 'warn', 'auth.failed', 'failed login', { ip, company, username });
       throw e;
     }
+  });
+  // Staff 商家后台 in the WeChat mini program: wx.login code -> bound staff session code,
+  // or a bind code the shell redeems after a one-time ID+PIN login. No web login after binding.
+  route('POST', '/api/mp/admin/login', false, async ({ db, body, ip }) => {
+    if (!miniProgram) throw new DomainError('mini program sign-in is not available yet', 404);
+    if (!loginLimiter.allow(`mp-admin|${ip}`)) throw new DomainError('too many attempts, try again in a few minutes', 429);
+    if (typeof body.code !== 'string' || !body.code || body.code.length > 512) throw new DomainError('code required', 422);
+    let profile;
+    try { profile = await miniProgram.login(body.code); }
+    catch (e) {
+      await logEvent(db, 'warn', 'auth.mp_admin_failed', `staff mini program sign-in failed: ${(e as Error).message}`, { ip });
+      throw new DomainError('WeChat sign-in failed, please try again', 502);
+    }
+    return staffMpLogin(db, profile.appId, profile.subject);
+  });
+  route('POST', '/api/mp/admin/session', false, ({ db, body }) => exchangeStaffMpSession(db, String(body.code ?? '')));
+  route('POST', '/api/mp/admin/bind', true, async ({ db, actor, body }) => {
+    const r = await bindStaffMp(db, actor, String(body.code ?? ''));
+    await logEvent(db, 'info', 'auth.mp_admin_bound', 'staff bound WeChat mini program login', { actorId: actor.id });
+    return r;
   });
   route('POST', '/api/signup', false, async ({ db, body, ip }) => {
     if (!signupOpen) throw new DomainError('self sign-up is disabled', 403);
@@ -448,7 +469,7 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
     registerPerIpPerHour: env.GUEST_REGISTER_PER_IP_PER_HOUR ? Number(env.GUEST_REGISTER_PER_IP_PER_HOUR) : undefined,
     loginPerIpPer10Min: env.GUEST_LOGIN_PER_IP_PER_10MIN ? Number(env.GUEST_LOGIN_PER_IP_PER_10MIN) : undefined,
     identities: buildIdentityProviders(env, providers.alipay instanceof AlipayProvider ? providers.alipay : undefined),
-    miniProgram: buildMiniProgramLogin(env),
+    miniProgram,
   });
 
   if (isMock) {

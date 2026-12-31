@@ -802,6 +802,22 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
          CHECK (approval IN ('approved','pending','rejected'))`,
     ],
   },
+  {
+    // Staff WeChat mini-program login (商家后台): bind an employee to their WeChat
+    // openid once with ID+PIN, then wx.login signs them straight into Admin.
+    id: 29,
+    statements: [
+      'ALTER TABLE employees ADD COLUMN IF NOT EXISTS wechat_mp_appid TEXT',
+      'ALTER TABLE employees ADD COLUMN IF NOT EXISTS wechat_mp_openid TEXT',
+      'ALTER TABLE employees ADD COLUMN IF NOT EXISTS wechat_mp_bound_at BIGINT',
+      `CREATE UNIQUE INDEX IF NOT EXISTS employees_wechat_mp_uq
+         ON employees (wechat_mp_appid, wechat_mp_openid) WHERE wechat_mp_openid IS NOT NULL`,
+      `CREATE TABLE IF NOT EXISTS staff_mp_codes (
+        code_hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('session','bind')),
+        employee_id BIGINT REFERENCES employees(id), appid TEXT NOT NULL, openid TEXT NOT NULL,
+        expires_at BIGINT NOT NULL)`,
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {

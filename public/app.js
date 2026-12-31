@@ -61,6 +61,10 @@ const visibleTabs = () => TABS.filter((tab) => (!tab.perm || can(tab.perm)) && (
 // /admin (zhaocaimao.work/admin, linked from the WeChat mini program) opens straight on Admin
 // once signed in; roles without admin.write fall back to their first visible tab.
 const ADMIN_ENTRY = /^\/admin\/?$/.test(location.pathname);
+// WeChat mini program 商家后台: #mpStaff=<one-time code> = bound staff auto-login;
+// #mpBind=<one-time code> = first open, bind this WeChat after ID+PIN login.
+const MP_STAFF_CODE = new URLSearchParams(location.hash.slice(1)).get('mpStaff');
+const MP_BIND_CODE = new URLSearchParams(location.hash.slice(1)).get('mpBind');
 const currentTabId = () => {
   const id = location.hash.slice(1);
   const tabs = visibleTabs();
@@ -88,6 +92,7 @@ function renderLogin(prefill = {}) {
           <input id="username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" value="${prefill.username ?? ''}"></div>
         <div class="field"><label for="pin">${t('login.pin')}</label>
           <input id="pin" name="pin" type="password" inputmode="numeric" required autocomplete="current-password"></div>
+        ${MP_BIND_CODE ? html`<p class="form-note">首次绑定微信：输入员工ID和PIN一次，之后打开商家后台自动登录。</p>` : ''}
         <p id="login-error" class="form-error" role="alert" hidden></p>
         <button type="submit" class="btn btn--primary btn--block">${t('login.submit')}</button>
       </form>
@@ -101,6 +106,11 @@ async function loginWith(username, pin, company) {
   const r = await post('/api/login', { username, pin, ...(company ? { company } : {}) });
   saveToken(r.token);
   app.actor = r.actor;
+  if (MP_BIND_CODE) {
+    try { await post('/api/mp/admin/bind', { code: MP_BIND_CODE }); toast('微信已绑定，下次自动登录'); }
+    catch (e) { notifyError(e); }
+    history.replaceState(null, '', location.pathname);
+  }
   await enterApp();
 }
 
@@ -336,6 +346,16 @@ async function boot() {
   });
 
   try { Object.assign(app.config, await get('/api/config')); } catch (e) { notifyError(e); }
+  if (MP_STAFF_CODE) {
+    try {
+      const r = await post('/api/mp/admin/session', { code: MP_STAFF_CODE });
+      saveToken(r.token);
+      app.actor = r.actor;
+      history.replaceState(null, '', location.pathname);
+      await enterApp();
+      return;
+    } catch (e) { notifyError(e); history.replaceState(null, '', location.pathname); }
+  }
   loadToken();
   if (!app.token) {
     showLogin();
