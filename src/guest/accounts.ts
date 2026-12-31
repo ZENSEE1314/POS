@@ -29,7 +29,7 @@ const CN_MOBILE = /^1[3-9]\d{9}$/;
 const DUMMY_PASSWORD_HASH = hashPin('timing-equaliser');
 
 /** `phone` is the SMS-verified number; `loginPhone` is the unverified one a password account signs in with. */
-export interface Customer { id: number; name: string; phone: string | null; loginPhone: string | null; providers: LoginProvider[] }
+export interface Customer { id: number; name: string; phone: string | null; loginPhone: string | null; providers: LoginProvider[]; email: string | null; emailVerified: boolean; avatarUrl: string }
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 const newSecret = () => randomBytes(24).toString('hex');
@@ -146,11 +146,11 @@ export async function endSession(db: Db, token: string): Promise<void> {
 }
 
 export async function getCustomer(db: Db, id: number): Promise<Customer> {
-  const c = await db.one('SELECT id, display_name, phone FROM customers WHERE id = ?', [id]);
+  const c = await db.one('SELECT id, display_name, phone, email, email_verified_at, avatar_url FROM customers WHERE id = ?', [id]);
   if (!c) throw new DomainError('please sign in', 401);
   const ids = await db.all('SELECT DISTINCT provider FROM customer_identities WHERE customer_id = ? ORDER BY provider', [id]);
   const pw = await db.one('SELECT phone FROM guest_passwords WHERE customer_id = ?', [id]);
-  return { id: c.id, name: c.display_name, phone: c.phone, loginPhone: pw?.phone ?? null, providers: ids.map((r) => r.provider) };
+  return { id: c.id, name: c.display_name, phone: c.phone, loginPhone: pw?.phone ?? null, providers: ids.map((r) => r.provider), email: c.email ?? null, emailVerified: Boolean(c.email_verified_at), avatarUrl: c.avatar_url ?? '' };
 }
 
 function guestPassword(v: unknown): string {
@@ -327,6 +327,11 @@ export async function resetPassword(db: Db, hasSms: boolean, rawPhone: unknown, 
 export async function linkPhone(db: Db, customerId: number, token: string, rawPhone: unknown, code: unknown): Promise<Customer> {
   const phone = guestPhone(rawPhone);
   await checkOtp(db, phone, code);
+  return linkVerifiedPhone(db, customerId, token, phone);
+}
+
+/** Same merge as linkPhone, for a number WeChat already verified (getPhoneNumber consent tap). */
+export async function linkVerifiedPhone(db: Db, customerId: number, token: string, phone: string): Promise<Customer> {
   const current = sha256(token);
   const finalId = await db.tx(async (t) => {
     const owner = await t.one('SELECT id, display_name FROM customers WHERE phone = ? FOR UPDATE', [phone]);
@@ -351,6 +356,13 @@ export async function linkPhone(db: Db, customerId: number, token: string, rawPh
     await t.run('UPDATE guest_sessions SET customer_id = ? WHERE token_hash = ?', [owner.id, current]);
     await t.run('DELETE FROM guest_login_codes WHERE customer_id = ?', [customerId]);
     if (!owner.display_name && me?.display_name) await t.run('UPDATE customers SET display_name = ? WHERE id = ?', [me.display_name, owner.id]);
+    // CRM contacts follow the surviving account; a tenant contact the survivor already has wins.
+    await t.run(`UPDATE crm_contacts SET customer_id = ? WHERE customer_id = ? AND NOT EXISTS (
+      SELECT 1 FROM crm_contacts x WHERE x.customer_id = ? AND x.tenant_id IS NOT DISTINCT FROM crm_contacts.tenant_id)`,
+      [owner.id, customerId, owner.id]);
+    await t.run('DELETE FROM crm_contacts WHERE customer_id = ?', [customerId]);
+    await t.run('DELETE FROM crm_wechat_subscriptions WHERE customer_id = ?', [customerId]);
+    await t.run('DELETE FROM crm_email_codes WHERE customer_id = ?', [customerId]);
     await t.run('DELETE FROM customers WHERE id = ?', [customerId]);
     return owner.id as number;
   });

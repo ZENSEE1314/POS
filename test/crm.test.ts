@@ -1,0 +1,118 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { openDb } from '../src/db.ts';
+import type { Db } from '../src/db.ts';
+import { createApp } from '../src/app.ts';
+import { seed, DEMO_PINS } from '../src/seed.ts';
+
+const ENV = { PAY_MODE: 'mock', MOCK_PAY_SECRET: 's3cret', PUBLIC_BASE_URL: 'http://venue.test' } as NodeJS.ProcessEnv;
+let db: Db;
+let server: Server;
+let base: string;
+let manager: string;
+
+async function call(method: string, path: string, body?: unknown, token?: string) {
+  const res = await fetch(base + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, json: await res.json().catch(() => null) };
+}
+
+before(async () => {
+  db = await openDb(process.env.TEST_DATABASE_URL);
+  await seed(db);
+  server = createApp(db, ENV);
+  await new Promise<void>((r) => server.listen(0, r));
+  base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  manager = (await call('POST', '/api/login', { company: 'doloruu', username: 'flag.manager', pin: DEMO_PINS.manager })).json.token;
+});
+after(async () => {
+  server.close();
+  await db.close();
+});
+
+test('wechat sign-up records name, email, wechat id and consent into CRM', async () => {
+  const r = await call('POST', '/api/guest/mp/login', {
+    code: 'crm-user-1', company: 'doloruu',
+    profile: { name: '小明', email: 'ming@example.com', consent: { wechat: true, sms: true, email: true }, subscribe: { 'mock-template': 'accept' } },
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.crm.name, '小明');
+  assert.equal(r.json.crm.email, 'ming@example.com');
+  assert.ok(r.json.crm.wechatId.startsWith('mock-mp-'));
+  assert.deepEqual(r.json.crm.consent, { wechat: true, sms: true, email: true });
+  assert.ok(r.json.crm.missing.includes('phone'));
+
+  const contacts = (await call('GET', '/api/crm/contacts', undefined, manager)).json;
+  const mine = contacts.find((c: any) => c.email === 'ming@example.com');
+  assert.ok(mine, 'contact listed for admin');
+  assert.equal(mine.name, '小明');
+  assert.equal(mine.consentWechat, true);
+});
+
+test('getPhoneNumber consent records the verified phone', async () => {
+  const login = await call('POST', '/api/guest/mp/login', { code: 'crm-user-2', company: 'doloruu' });
+  const token = login.json.token;
+  const r = await call('POST', '/api/guest/mp/phone', { code: 'phone:13800138002', company: 'doloruu' }, token);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.customer.phone, '13800138002');
+  assert.equal(r.json.crm.phone, '13800138002');
+  assert.ok(!r.json.crm.missing.includes('phone'));
+});
+
+test('email verification code marks the email verified', async () => {
+  const login = await call('POST', '/api/guest/mp/login', { code: 'crm-user-3', company: 'doloruu' });
+  const token = login.json.token;
+  const sent = await call('POST', '/api/guest/me/email/code', { email: 'verify@example.com' }, token);
+  assert.equal(sent.status, 200);
+  assert.ok(sent.json.devCode, 'mock mode returns the code');
+  const bad = await call('POST', '/api/guest/me/email/verify', { code: '000000', company: 'doloruu' }, token);
+  assert.equal(bad.status, 401);
+  const ok = await call('POST', '/api/guest/me/email/verify', { code: sent.json.devCode, company: 'doloruu' }, token);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.emailVerified, true);
+});
+
+test('broadcasts queue only consented contacts and send per channel', async () => {
+  // Consented + verified email + phone + subscribe credit.
+  const a = await call('POST', '/api/guest/mp/login', {
+    code: 'crm-bcast-a', company: 'doloruu',
+    profile: { name: 'A', email: 'a@example.com', consent: { wechat: true, sms: true, email: true }, subscribe: { 'mock-template': 'accept' } },
+  });
+  await call('POST', '/api/guest/mp/phone', { code: 'phone:13800138011', company: 'doloruu' }, a.json.token);
+  const code = (await call('POST', '/api/guest/me/email/code', { email: 'a@example.com' }, a.json.token)).json.devCode;
+  await call('POST', '/api/guest/me/email/verify', { code, company: 'doloruu' }, a.json.token);
+  // No consent at all.
+  await call('POST', '/api/guest/mp/login', {
+    code: 'crm-bcast-b', company: 'doloruu',
+    profile: { name: 'B', email: 'b@example.com', consent: { wechat: false, sms: false, email: false } },
+  });
+
+  for (const channel of ['wechat', 'sms', 'email']) {
+    const r = await call('POST', '/api/crm/broadcasts', { channel, title: '今晚活动', body: '欢迎光临' }, manager);
+    assert.equal(r.status, 200, channel);
+    assert.equal(r.json.status, 'sent', `${channel} sent in mock mode`);
+    assert.ok(r.json.sent >= 1, `${channel} delivered to consented contact`);
+    const deliveries = await db.all('SELECT address FROM crm_broadcast_deliveries WHERE broadcast_id = ?', [r.json.id]);
+    assert.ok(!deliveries.some((d: any) => String(d.address).includes('b@example.com')), 'unconsented guest not queued');
+  }
+});
+
+test('withdrawing consent stops later broadcasts', async () => {
+  const login = await call('POST', '/api/guest/mp/login', {
+    code: 'crm-bcast-a', company: 'doloruu',
+  });
+  await call('POST', '/api/guest/me/crm', { company: 'doloruu', consent: { sms: false } }, login.json.token);
+  const r = await call('POST', '/api/crm/broadcasts', { channel: 'sms', title: 'x', body: 'y' }, manager);
+  const deliveries = await db.all('SELECT address FROM crm_broadcast_deliveries WHERE broadcast_id = ?', [r.json.id]);
+  assert.ok(!deliveries.some((d: any) => d.address === '13800138011'));
+});
+
+test('crm admin endpoints need staff auth', async () => {
+  assert.equal((await call('GET', '/api/crm/contacts')).status, 401);
+  assert.equal((await call('POST', '/api/crm/broadcasts', { channel: 'sms', title: 'x' })).status, 401);
+});

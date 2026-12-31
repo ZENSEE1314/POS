@@ -45,6 +45,7 @@ import { AlipayProvider } from './payments/alipay.ts';
 import { buildIdentityProviders, buildMiniProgramLogin } from './guest/identity.ts';
 import { buildSms } from './guest/sms.ts';
 import { registerGuestRoutes } from './guest/routes.ts';
+import { buildCrmSenders, subscribeTemplates } from './crm.ts';
 import { resolveReferralLink } from './resellers.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -486,14 +487,16 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
   });
 
   registerStockRoutes(route, { num });
-  registerPeopleRoutes(route, { num });
+  const smsSender = buildSms(env);
+  const crmSenders = buildCrmSenders(env, miniProgram, smsSender);
+  registerPeopleRoutes(route, { num, crmSenders });
   registerOfficeRoutes(route, { num });
   registerTakingsRoutes(route, { num });
   registerExtrasRoutes(route, { num });
   registerDrinkingBuddyRoutes(route, { num });
 
   registerGuestRoutes(route, {
-    db, payProviders: providers, baseUrl, isMock, num, sms: buildSms(env), smsPerHour: env.GUEST_SMS_PER_HOUR ? Number(env.GUEST_SMS_PER_HOUR) : undefined,
+    db, payProviders: providers, baseUrl, isMock, num, sms: smsSender, crmSenders, subscribeTemplates: subscribeTemplates(env), smsPerHour: env.GUEST_SMS_PER_HOUR ? Number(env.GUEST_SMS_PER_HOUR) : undefined,
     otpPerIpPerHour: env.GUEST_OTP_PER_IP_PER_HOUR ? Number(env.GUEST_OTP_PER_IP_PER_HOUR) : undefined,
     registerPerIpPerHour: env.GUEST_REGISTER_PER_IP_PER_HOUR ? Number(env.GUEST_REGISTER_PER_IP_PER_HOUR) : undefined,
     loginPerIpPer10Min: env.GUEST_LOGIN_PER_IP_PER_10MIN ? Number(env.GUEST_LOGIN_PER_IP_PER_10MIN) : undefined,

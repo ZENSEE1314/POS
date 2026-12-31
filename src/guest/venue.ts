@@ -8,6 +8,7 @@ import { guestSettings, requireFeature } from './settings.ts';
 import { businessOf, hasModule } from '../business.ts';
 import { themeOf } from './theme.ts';
 import { guestNews } from '../broadcasts.ts';
+import { recordCrmContact } from '../crm.ts';
 import { distributionEnabled } from '../distribution.ts';
 
 const MAX_ORDER_LINES = 30;
@@ -376,6 +377,8 @@ export async function cancelGuestBooking(db: Db, customerId: number, bookingId: 
 
 export async function accountAt(db: Db, customerId: number, company: string) {
   const t = await tenantByCode(db, company);
+  // Entering a venue records/refreshes this company's CRM contact for the guest.
+  await recordCrmContact(db, customerId, { tenantId: t.id, source: 'venue-visit' });
   const phone = (await db.one('SELECT phone FROM customers WHERE id = ?', [customerId]))?.phone ?? null;
   const member = phone ? await db.one('SELECT id, balance FROM members WHERE tenant_id = ? AND phone = ?', [t.id, phone]) : undefined;
   const ledger = member
