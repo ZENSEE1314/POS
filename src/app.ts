@@ -250,7 +250,7 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
     return made;
   });
 
-  // Staff sign themselves up with their department's join code; a manager approves them in Office.
+  // Staff join with just name + ID + PIN (no codes); an admin approves them in Office.
   route('POST', '/api/join', false, async ({ db, body, ip }) => {
     if (!signupLimiter.allow(`join:${ip}`)) throw new DomainError('too many attempts from this address, try again later', 429);
     await requestJoin(db, body);

@@ -343,7 +343,7 @@ async function boot() {
   // Modules changed in Admin: rebuild the tabs (a tab that just disappeared falls back to the first one).
   window.addEventListener(BUSINESS_CHANGED, () => { if (app.actor) renderShell(); });
   delegate(document.body, {
-    click: { lang: changeLang, logout, signup: openSignup, join: () => openJoinDialog(readStore(localStorage, COMPANY_KEY)), syncPanel: openSyncPanel, printSettings: openPrintDialog, ...clockActions },
+    click: { lang: changeLang, logout, signup: openSignup, join: () => openJoinDialog(), syncPanel: openSyncPanel, printSettings: openPrintDialog, ...clockActions },
     change: { switchStore },
     submit: { login: submitLogin },
   });

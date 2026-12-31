@@ -65,6 +65,23 @@ test('a wrong join code is refused', async () => {
   assert.equal((await join({ joinCode: 'ZZZZZZ', username: 'nobody1' })).status, 404);
 });
 
+test('joining needs no company or join code: ID + PIN, admin approves', async () => {
+  const r = await call('POST', '/api/join', { name: 'No Code', username: 'nocode.rep', pin: '9090' },
+    undefined, { 'x-forwarded-for': `192.0.2.${++ipSeq}` });
+  assert.equal(r.status, 200);
+  assert.equal((await call('POST', '/api/login', { username: 'nocode.rep', pin: '9090' })).status, 401);
+  const j = (await call('GET', '/api/joins', undefined, staff.manager)).json.find((x: any) => x.username === 'nocode.rep');
+  assert.ok(j, 'admin sees the code-free join');
+  await call('POST', `/api/joins/${j.id}/approve`, { role: 'waiter', departmentId: salesDept.id }, staff.manager);
+  const loginR = await call('POST', '/api/login', { username: 'nocode.rep', pin: '9090' });
+  assert.deepEqual([loginR.status, loginR.json.actor.role], [200, 'waiter']);
+  const e = (await call('GET', '/api/staff', undefined, staff.manager)).json.find((x: any) => x.username === 'nocode.rep');
+  assert.equal(e.departmentId, salesDept.id);
+  // the ID is now taken everywhere
+  assert.equal((await call('POST', '/api/join', { name: 'Copy', username: 'nocode.rep', pin: '1111' },
+    undefined, { 'x-forwarded-for': `192.0.2.${++ipSeq}` })).status, 409);
+});
+
 test('someone who joined with a code cannot sign in before approval', async () => {
   await join({ username: 'waiting.rep' });
   assert.equal((await call('POST', '/api/login', { company: 'doloruu', username: 'waiting.rep', pin: '9090' })).status, 401);

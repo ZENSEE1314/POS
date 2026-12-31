@@ -108,42 +108,47 @@ export async function setStaffDepartment(db: Db, actor: Actor, employeeId: numbe
 // ---------- joining with a code (public) and join approval ----------
 
 export async function requestJoin(db: Db, b: Record<string, unknown>): Promise<void> {
+  // No company/join code needed: name + ID + PIN, then an admin approves.
+  // Legacy clients that still send both codes keep routing to that department.
   const code = text(b.joinCode, JOIN_CODE_LENGTH + 4).toUpperCase().replace(/\s/g, '');
   const company = text(b.company, 40).toLowerCase();
-  const d = await db.one(`SELECT d.id, d.tenant_id, d.store_id FROM departments d JOIN tenants t ON t.id = d.tenant_id
-    WHERE lower(t.code) = ? AND d.join_code = ? AND d.active AND t.active`, [company, code]);
-  // Same message for a wrong company and a wrong code, so the form cannot be used to find valid codes one part at a time.
-  if (!d) throw new DomainError('company or join code not recognised', 404);
+  let d: any = null;
+  if (code || company) {
+    d = await db.one(`SELECT d.id, d.tenant_id, d.store_id FROM departments d JOIN tenants t ON t.id = d.tenant_id
+      WHERE lower(t.code) = ? AND d.join_code = ? AND d.active AND t.active`, [company, code]);
+    if (!d) throw new DomainError('company or join code not recognised', 404);
+  }
   const name = text(b.name, MAX_NAME);
   if (!name) throw new DomainError('name required', 422);
   const username = text(b.username, 32);
   if (!/^[a-z0-9._-]{2,32}$/i.test(username)) throw new DomainError('username: 2-32 letters, digits, . _ -', 422);
   const pin = typeof b.pin === 'string' ? b.pin : '';
   if (!/^\d+$/.test(pin) || pin.length < MIN_PIN) throw new DomainError(`PIN: at least ${MIN_PIN} digits`, 422);
-  const phone = cleanPhone(text(b.phone, 20));
+  const phone = text(b.phone, 20) ? cleanPhone(text(b.phone, 20)) : '';
   await db.tx(async (t) => {
-    const taken = await t.one(`SELECT 1 AS x FROM employees WHERE tenant_id = ? AND lower(username) = lower(?)
-      UNION SELECT 1 FROM staff_joins WHERE tenant_id = ? AND lower(username) = lower(?) AND status = 'pending'`, [d.tenant_id, username, d.tenant_id, username]);
+    // ID-only sign-in means the ID must be unique everywhere, not just in one company.
+    const taken = await t.one(`SELECT 1 AS x FROM employees WHERE lower(username) = lower(?)
+      UNION SELECT 1 FROM staff_joins WHERE lower(username) = lower(?) AND status = 'pending'`, [username, username]);
     if (taken) throw new DomainError('username already used', 409);
     const id = await t.insert(`INSERT INTO staff_joins (tenant_id, store_id, department_id, name, username, phone, pin_hash, status, created_at)
-      VALUES (?,?,?,?,?,?,?,'pending',?)`, [d.tenant_id, d.store_id, d.id, name, username, phone, hashPin(pin), Date.now()]);
-    await audit(t, { tenantId: Number(d.tenant_id), storeId: Number(d.store_id), actorId: null }, 'staff.join.request', 'staff_join', id, { name, username });
+      VALUES (?,?,?,?,?,?,?,'pending',?)`, [d?.tenant_id ?? null, d?.store_id ?? null, d?.id ?? null, name, username, phone, hashPin(pin), Date.now()]);
+    await audit(t, { tenantId: d ? Number(d.tenant_id) : null, storeId: d ? Number(d.store_id) : null, actorId: null }, 'staff.join.request', 'staff_join', id, { name, username });
   });
 }
 
 export async function listJoins(db: Db, actor: Actor) {
   require_(actor, 'admin.write');
   const rows = await db.all(`SELECT j.id, j.name, j.username, j.phone, j.created_at, d.name AS department, d.default_role, s.name AS store_name
-    FROM staff_joins j JOIN departments d ON d.id = j.department_id JOIN stores s ON s.id = j.store_id
-    WHERE j.tenant_id = ? AND j.status = 'pending' AND (? OR j.store_id = ?) ORDER BY j.created_at`, [actor.tenantId, ...storeScope(actor)]);
+    FROM staff_joins j LEFT JOIN departments d ON d.id = j.department_id LEFT JOIN stores s ON s.id = j.store_id
+    WHERE j.status = 'pending' AND (j.tenant_id IS NULL OR (j.tenant_id = ? AND (? OR j.store_id = ?))) ORDER BY j.created_at`, [actor.tenantId, ...storeScope(actor)]);
   return rows.map((r) => ({ id: Number(r.id), name: r.name, username: r.username, phone: r.phone, department: r.department,
-    defaultRole: r.default_role, storeName: r.store_name, createdAt: Number(r.created_at) }));
+    defaultRole: r.default_role ?? 'waiter', storeName: r.store_name ?? '', createdAt: Number(r.created_at) }));
 }
 
 async function pendingJoin(t: Db, actor: Actor, id: number) {
-  const j = await t.one(`SELECT j.*, d.default_role FROM staff_joins j JOIN departments d ON d.id = j.department_id
-    WHERE j.id = ? AND j.tenant_id = ? AND j.status = 'pending' FOR UPDATE OF j`, [id, actor.tenantId]);
-  if (!j || (!isTenantWide(actor.role) && Number(j.store_id) !== actor.storeId)) throw new DomainError('join request not found', 404);
+  const j = await t.one(`SELECT j.*, d.default_role FROM staff_joins j LEFT JOIN departments d ON d.id = j.department_id
+    WHERE j.id = ? AND (j.tenant_id IS NULL OR j.tenant_id = ?) AND j.status = 'pending' FOR UPDATE OF j`, [id, actor.tenantId]);
+  if (!j || (j.tenant_id !== null && !isTenantWide(actor.role) && Number(j.store_id) !== actor.storeId)) throw new DomainError('join request not found', 404);
   return j;
 }
 
@@ -151,15 +156,21 @@ export async function approveJoin(db: Db, actor: Actor, id: number, b: Record<st
   require_(actor, 'admin.write');
   return db.tx(async (t) => {
     const j = await pendingJoin(t, actor, id);
-    const role = (text(b.role) || j.default_role) as Role;
+    const role = (text(b.role) || j.default_role || 'waiter') as Role;
     if (!JOINABLE_ROLES.includes(role)) throw new DomainError('role must be host, waiter, cashier or manager', 422);
     if (role === 'manager' && actor.role !== 'owner') throw new DomainError('only the owner can approve a new manager', 403);
-    if (await t.one('SELECT 1 AS x FROM employees WHERE tenant_id = ? AND lower(username) = lower(?)', [actor.tenantId, j.username])) {
+    if (await t.one('SELECT 1 AS x FROM employees WHERE lower(username) = lower(?)', [j.username])) {
       throw new DomainError('username already used', 409);
     }
+    // Unassigned (code-free) joins land in the approving admin's company/store;
+    // the admin may pick a department while approving.
+    const storeId = j.store_id ?? actor.storeId;
+    let departmentId = j.department_id ?? null;
+    if (b.departmentId) departmentId = Number((await ownDepartment(t, actor, Number(b.departmentId))).id);
     const employeeId = await t.insert(`INSERT INTO employees (tenant_id, store_id, name, role, pin_hash, username, department_id, phone, joined_at)
-      VALUES (?,?,?,?,?,?,?,?,?)`, [actor.tenantId, j.store_id, j.name, role, j.pin_hash, j.username, j.department_id, j.phone, Date.now()]);
-    await t.run("UPDATE staff_joins SET status = 'approved', decided_by = ?, decided_at = ?, employee_id = ? WHERE id = ?", [actor.id, Date.now(), employeeId, id]);
+      VALUES (?,?,?,?,?,?,?,?,?)`, [actor.tenantId, storeId, j.name, role, j.pin_hash, j.username, departmentId, j.phone, Date.now()]);
+    await t.run("UPDATE staff_joins SET status = 'approved', tenant_id = ?, store_id = ?, department_id = ?, decided_by = ?, decided_at = ?, employee_id = ? WHERE id = ?",
+      [actor.tenantId, storeId, departmentId, actor.id, Date.now(), employeeId, id]);
     await ensureReferralCode(t, employeeId);
     await audit(t, whoOf(actor), 'staff.join.approve', 'employee', employeeId, { joinId: id, role });
     return employeeId;

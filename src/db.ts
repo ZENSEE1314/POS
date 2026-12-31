@@ -849,6 +849,16 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       'ALTER TABLE tenants ADD COLUMN IF NOT EXISTS referred_by_employee_id BIGINT',
     ],
   },
+  {
+    // Staff join with just name + ID + PIN, no company/join code: the request
+    // waits unassigned until an admin approves it into their company.
+    id: 33,
+    statements: [
+      'ALTER TABLE staff_joins ALTER COLUMN tenant_id DROP NOT NULL',
+      'ALTER TABLE staff_joins ALTER COLUMN store_id DROP NOT NULL',
+      'ALTER TABLE staff_joins ALTER COLUMN department_id DROP NOT NULL',
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {
