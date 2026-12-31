@@ -27,6 +27,7 @@ import { initOffline, syncPillHtml, mountSyncPill, openSyncPanel, syncState, syn
 import { openPrintDialog } from './print/dialog.js';
 import { clearPrintData } from './print/log.js';
 import { clockSlot, newsSlot, refreshHeaderWidgets, clockActions } from './clock.js';
+import { startAutoRefresh, keepScroll } from './auto-refresh.js';
 
 const COMPANY_KEY = 'nightpos.company';
 const SIGNUP_PIN_MIN = 6;
@@ -259,6 +260,7 @@ function renderShell() {
   mountCurrentView();
   startOrderBadge();
   startJoinsBadge();
+  startViewAutoRefresh();
   void refreshHeaderWidgets();
 }
 
@@ -293,6 +295,21 @@ function startOrderBadge() {
     clearInterval(timer);
     window.removeEventListener(GUEST_ORDERS_CHANGED, tick);
   };
+}
+
+let stopViewAutoRefresh = null;
+const VIEW_REFRESH_MS = 15_000;
+// Views that already poll their own data faster (orders, bills, songs/queue,
+// tables, display); every other user/admin view remounts on the timer so new
+// bookings, staff, members, stock, reports… appear without a manual reload.
+const SELF_POLLING_TABS = new Set(['floor', 'host', 'queue', 'counter', 'orders', 'display']);
+
+function startViewAutoRefresh() {
+  stopViewAutoRefresh?.();
+  stopViewAutoRefresh = startAutoRefresh(() => {
+    if (!app.actor || SELF_POLLING_TABS.has(currentTabId())) return;
+    keepScroll(mountCurrentView);
+  }, VIEW_REFRESH_MS);
 }
 
 async function enterApp() {
@@ -343,6 +360,8 @@ function showLogin(prefill) {
   stopOrderBadge = null;
   stopJoinsBadge?.();
   stopJoinsBadge = null;
+  stopViewAutoRefresh?.();
+  stopViewAutoRefresh = null;
   Object.assign(app, { actor: null, store: null, company: null, business: null });
   renderLogin(prefill);
 }
