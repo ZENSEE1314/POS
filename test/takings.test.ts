@@ -139,3 +139,17 @@ test('performance adds up per department', async () => {
 test('a waiter cannot see everyone\'s performance', async () => {
   assert.equal((await call('GET', '/api/performance', undefined, staff.waiter)).status, 403);
 });
+
+test('workbench summary gives managers commission, inventory, accounting and credit', async () => {
+  const r = await call('GET', '/api/workbench', undefined, staff.manager);
+  assert.equal(r.status, 200);
+  assert.ok(Array.isArray(r.json.sales) && Array.isArray(r.json.commission));
+  assert.ok(r.json.inventory.tracked > 0);
+  assert.ok(r.json.accounting.revenue > 0 && r.json.accounting.bills >= 1);
+  assert.ok(r.json.credit && typeof r.json.credit.unpaid === 'number');
+  assert.ok(r.json.tips.some((x: any) => x.employeeId === id.waiter && x.amount === 20000));
+});
+
+test('a waiter cannot see the workbench summary', async () => {
+  assert.equal((await call('GET', '/api/workbench', undefined, staff.waiter)).status, 403);
+});
