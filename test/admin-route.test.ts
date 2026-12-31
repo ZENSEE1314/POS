@@ -43,3 +43,21 @@ test('mini program paths allow the admin entry', () => {
   assert.equal(paths.isAppPath('/admin/'), true);
   assert.equal(paths.isAppPath('/platform/test-tenant'), false);
 });
+
+// Zen: 商家后台 + guest 点单/桌台 "cannot open" inside WeChat. The mini program web-view
+// embeds /admin and /g cross-origin, so those pages must not carry frame-blocking headers.
+test('web-view pages (/admin, /g) allow WeChat framing; other pages stay DENY', async () => {
+  for (const path of ['/admin', '/g', '/g/test', '/g/test/menu']) {
+    const res = await fetch(base + path);
+    assert.equal(res.status, 200, path);
+    assert.equal(res.headers.get('x-frame-options'), null, `${path} must not send X-Frame-Options`);
+    const csp = res.headers.get('content-security-policy') ?? '';
+    assert.match(csp, /frame-ancestors 'self' https:\/\/servicewechat\.com/, path);
+    assert.doesNotMatch(csp, /frame-ancestors 'none'/, path);
+    await res.text();
+  }
+  const root = await fetch(base + '/');
+  assert.equal(root.headers.get('x-frame-options'), 'DENY');
+  assert.match(root.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
+  await root.text();
+});

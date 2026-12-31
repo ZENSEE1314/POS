@@ -71,8 +71,17 @@ const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'",
 };
 
-/** The customer app may also load WeChat's JS-SDK, which its mini program web-view needs to open the native pay page. */
-const GUEST_PAGE_CSP = { 'Content-Security-Policy': SECURITY_HEADERS['Content-Security-Policy'].replace("script-src 'self'", "script-src 'self' https://res.wx.qq.com") };
+/**
+ * Pages the WeChat mini program opens in its web-view (guest 点单/桌台 under /g, 商家后台 /admin):
+ * the web-view embeds them cross-origin from servicewechat.com, so the blanket
+ * X-Frame-Options: DENY + frame-ancestors 'none' made both refuse to open inside WeChat
+ * (blank page) while working in a normal browser. Allow framing by WeChat only, keep DENY elsewhere.
+ * The customer app may also load WeChat's JS-SDK, which its web-view needs for the native pay page.
+ */
+const WEBVIEW_CSP = SECURITY_HEADERS['Content-Security-Policy']
+  .replace("script-src 'self'", "script-src 'self' https://res.wx.qq.com")
+  .replace("frame-ancestors 'none'", "frame-ancestors 'self' https://servicewechat.com https://*.servicewechat.com");
+const WEBVIEW_HEADERS: Record<string, string> = { 'Content-Security-Policy': WEBVIEW_CSP, 'X-Frame-Options': '' };
 
 type Handler = (ctx: { db: Db; actor: Actor; token: string; params: string[]; body: any; query: URLSearchParams; ip: string; cookie: string }) => unknown | Promise<unknown>;
 interface Route { method: string; pattern: RegExp; auth: boolean; key: string; handler: Handler }
@@ -89,7 +98,10 @@ async function readRaw(req: IncomingMessage): Promise<string> {
 }
 
 function send(res: ServerResponse, status: number, body: unknown, contentType = 'application/json', extra: Record<string, string> = {}): void {
-  res.writeHead(status, { 'Content-Type': contentType, ...SECURITY_HEADERS, ...extra });
+  const headers: Record<string, string> = { 'Content-Type': contentType, ...SECURITY_HEADERS, ...extra };
+  // An empty extra value drops the header (web-view pages must not carry X-Frame-Options: DENY).
+  for (const k of Object.keys(headers)) if (headers[k] === '') delete headers[k];
+  res.writeHead(status, headers);
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 
@@ -499,7 +511,7 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
     const body = rel === 'sw.js'
       ? readFileSync(file, 'utf8').replace('/*BUILD*/ null', JSON.stringify(buildAssetManifest(PUBLIC_DIR)))
       : readFileSync(file);
-    send(res, 200, body, MIME[extname(file)] ?? 'application/octet-stream', { 'Cache-Control': 'no-cache', ...(isGuestPage ? GUEST_PAGE_CSP : {}) });
+    send(res, 200, body, MIME[extname(file)] ?? 'application/octet-stream', { 'Cache-Control': 'no-cache', ...(isGuestPage || isAdminPage ? WEBVIEW_HEADERS : {}) });
   };
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
