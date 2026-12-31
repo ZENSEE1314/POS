@@ -119,7 +119,7 @@ export async function mountInvite(root, { company }) {
     }
     const r = d.referral;
     if (!r) { setHtml(root, html`<p class="g-empty">${t('rw.off')}</p>`); return; }
-    const link = `${location.origin}/g/${enc(company)}?ref=${r.code}`;
+    const link = `${location.origin}/r/${r.code}?company=${enc(company)}&type=guest`;
     setHtml(root, html`<section class="g-invite"><span class="g-invite__icon">${icon('users')}</span>
         <h1 class="g-invite__title">${t('ref.title')}</h1><p class="g-invite__text">${t('ref.text', { n: r.points })}</p>
         <p class="g-hint">${t('ref.code')}</p><p class="g-invite__code g-num">${r.code}</p>

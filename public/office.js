@@ -374,7 +374,7 @@ export function mountOffice(root) {
 }
 
 /** "New staff? Join" on the sign-in screen: name + ID + PIN, no codes; an admin approves. */
-export function openJoinDialog() {
+export function openJoinDialog(referralCode = '') {
   return formDialog({
     title: t('join.title'), intro: t('join.intro'),
     fields: [
@@ -382,6 +382,7 @@ export function openJoinDialog() {
       { name: 'username', label: t('login.username'), required: true, hint: t('join.usernameHint') },
       { name: 'pin', label: t('login.pin'), type: 'pin', required: true, hint: t('join.pinHint') },
       { name: 'phone', label: t('join.phone'), type: 'tel' },
+      { name: 'referralCode', label: t('admin.referralCode'), value: referralCode },
     ],
     submit: 'join.submit',
     onSubmit: async (v) => {

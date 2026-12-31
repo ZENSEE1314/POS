@@ -163,11 +163,11 @@ function passwordForm(root, onDone) {
 }
 
 /** Opens the sign-in sheet. Resolves true when signed in here (phone); provider sign-in leaves the page and comes back. */
-export async function signIn() {
+export async function signIn(referral = false) {
   const { login } = session.config;
-  const ok = await sheet(t('login.title'), (body, close) => {
+  const ok = await sheet(t(referral ? 'login.referralTitle' : 'login.title'), (body, close) => {
     const social = PROVIDERS.filter((p) => login[p.id]);
-    setHtml(body, html`<p class="g-muted g-lead">${t('login.why')}</p>
+    setHtml(body, html`<p class="g-muted g-lead">${t(referral ? 'login.referralWhy' : 'login.why')}</p>
       ${!social.length && !login.phone && !login.password && html`<p class="g-empty">${t('login.none')}</p>`}
       <div class="g-logins">${social.map((p) => html`<button type="button" class="g-login g-login--${p.id}" data-provider="${p.id}">
         <span class="g-login__mark" aria-hidden="true">${p.mark}</span>${t(`login.${p.id}`)}</button>`)}</div>

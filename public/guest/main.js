@@ -15,7 +15,7 @@
 //   /g/<company>/<store>/t/<token>   the table QR: order, my orders, bill and pay
 import { t, tOr, getLang, setLang, loadLang, LANGS } from './i18n.js';
 import { html, raw, setHtml, session, get, loadToken, toastError, skeleton } from './core.js';
-import { finishProviderLogin, loadCustomer } from './login.js';
+import { finishProviderLogin, loadCustomer, signIn } from './login.js';
 import { mountMenuBrowse, mountTable, waitForPayment } from './table.js';
 import { mountBooking } from './account.js';
 import { captureReferral, claimPendingReferral, mountEvents, mountInvite, mountPets, mountRewards, mountSpin, mountSupport } from './extras.js';
@@ -289,6 +289,7 @@ async function boot() {
   loadLang();
   document.title = t('app.name');
   loadToken();
+  const referralArrival = new URLSearchParams(location.search).has('ref');
   captureReferral(parts()[0]);
   captureDistributor(parts()[0]);
   appEl.addEventListener('click', (e) => {
@@ -315,6 +316,10 @@ async function boot() {
   await loadCustomer();
   void finishReturnedPayment().then(() => { if (parts()[2] === 't') void route(); });
   await route();
+  // Referral link: ask 注册 or 登录 straight away; WeChat signup then claims it.
+  if (referralArrival && parts()[0] && !session.customer) {
+    if (await signIn(true)) await claimPendingReferral(parts()[0]);
+  }
 }
 
 boot();
