@@ -341,7 +341,7 @@ export async function linkVerifiedPhone(db: Db, customerId: number, token: strin
       await t.run('DELETE FROM guest_sessions WHERE customer_id = ? AND token_hash <> ?', [customerId, current]);
       return customerId;
     }
-    const me = await t.one('SELECT display_name FROM customers WHERE id = ? FOR UPDATE', [customerId]);
+    const me = await t.one('SELECT display_name, email, email_verified_at, avatar_url FROM customers WHERE id = ? FOR UPDATE', [customerId]);
     for (const table of ['customer_identities', 'guest_orders', 'bookings', 'payments']) {
       await t.run(`UPDATE ${table} SET customer_id = ? WHERE customer_id = ?`, [owner.id, customerId]);
     }
@@ -356,6 +356,12 @@ export async function linkVerifiedPhone(db: Db, customerId: number, token: strin
     await t.run('UPDATE guest_sessions SET customer_id = ? WHERE token_hash = ?', [owner.id, current]);
     await t.run('DELETE FROM guest_login_codes WHERE customer_id = ?', [customerId]);
     if (!owner.display_name && me?.display_name) await t.run('UPDATE customers SET display_name = ? WHERE id = ?', [me.display_name, owner.id]);
+    await t.run(`UPDATE customers SET email = COALESCE(email, ?), email_verified_at = COALESCE(email_verified_at, ?),
+      avatar_url = CASE WHEN avatar_url = '' THEN ? ELSE avatar_url END WHERE id = ?`,
+      [me?.email ?? null, me?.email_verified_at ?? null, me?.avatar_url ?? '', owner.id]);
+    await t.run('UPDATE customer_avatars SET customer_id = ? WHERE customer_id = ? AND NOT EXISTS (SELECT 1 FROM customer_avatars WHERE customer_id = ?)',
+      [owner.id, customerId, owner.id]).catch(() => {});
+    await t.run('DELETE FROM customer_avatars WHERE customer_id = ?', [customerId]).catch(() => {});
     // CRM contacts follow the surviving account; a tenant contact the survivor already has wins.
     await t.run(`UPDATE crm_contacts SET customer_id = ? WHERE customer_id = ? AND NOT EXISTS (
       SELECT 1 FROM crm_contacts x WHERE x.customer_id = ? AND x.tenant_id IS NOT DISTINCT FROM crm_contacts.tenant_id)`,

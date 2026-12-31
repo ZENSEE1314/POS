@@ -76,7 +76,7 @@ test('one-tap sign-up: tick consent + phone auto-captures openid, phone and name
   assert.equal(r.status, 200);
   assert.equal(r.json.crm.phone, '13800138099');
   assert.equal(r.json.crm.name, '会员8099', 'auto name from phone tail, no form shown');
-  assert.deepEqual(r.json.crm.missing, ['email'], 'only email left, optional later');
+  assert.deepEqual(r.json.crm.missing, ['name', 'avatar', 'email'], 'placeholder name + avatar + email still to capture');
   const contacts = (await call('GET', '/api/crm/contacts', undefined, manager)).json;
   const mine = contacts.find((c: any) => c.phone === '13800138099');
   assert.ok(mine, 'one-tap contact in CRM');
@@ -135,4 +135,38 @@ test('withdrawing consent stops later broadcasts', async () => {
 test('crm admin endpoints need staff auth', async () => {
   assert.equal((await call('GET', '/api/crm/contacts')).status, 401);
   assert.equal((await call('POST', '/api/crm/broadcasts', { channel: 'sms', title: 'x' })).status, 401);
+});
+
+test('backfill: staff record with same WeChat fills guest name/phone, Me shows them', async () => {
+  // Guest enters via 进入会员服务 only (wx.login): blank guest, like Zen's screenshot.
+  const login = await call('POST', '/api/guest/mp/login', { code: 'crm-backfill-1', company: 'doloruu' });
+  assert.equal(login.status, 200);
+  assert.ok(login.json.customer.name.startsWith('微信会员'), 'auto-name, never blank guest');
+  assert.equal(login.json.customer.phone, null);
+  // Same WeChat is an approved staff member with a real name + phone.
+  const openid = login.json.crm.wechatId;
+  await db.run(`INSERT INTO employees (tenant_id, name, role, pin_hash, phone, wechat_mp_openid, customer_id)
+    SELECT id, 'Zen See', 'owner', 'x', '13922391316', ?, ? FROM tenants WHERE code = 'doloruu'`,
+    [openid, login.json.customer.id]);
+  const me = await call('GET', '/api/guest/me', undefined, login.json.token);
+  assert.equal(me.json.name, 'Zen See', 'real name backfilled from staff record');
+  assert.equal(me.json.phone, '13922391316', 'phone backfilled, no longer Not verified');
+  const contacts = (await call('GET', '/api/crm/contacts', undefined, manager)).json;
+  const mine = contacts.find((c: any) => c.wechatId === openid);
+  assert.equal(mine.name, 'Zen See');
+  assert.equal(mine.phone, '13922391316');
+});
+
+test('avatar upload shows in crm profile and serves the image', async () => {
+  const login = await call('POST', '/api/guest/mp/login', { code: 'crm-avatar-1', company: 'doloruu' });
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+  const r = await call('POST', '/api/guest/me/avatar', { dataUrl: png, company: 'doloruu' }, login.json.token);
+  assert.equal(r.status, 200);
+  assert.ok(r.json.customer.avatarUrl.startsWith('/api/guest/avatar/'));
+  assert.ok(!r.json.crm.missing.includes('avatar'));
+  const img = await fetch(base + r.json.customer.avatarUrl);
+  assert.equal(img.status, 200);
+  assert.equal(img.headers.get('content-type'), 'image/png');
+  const contacts = (await call('GET', '/api/crm/contacts', undefined, manager)).json;
+  assert.ok(contacts.find((c: any) => c.wechatId === login.json.crm.wechatId)?.avatarUrl, 'avatar in Admin CRM');
 });

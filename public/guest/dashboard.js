@@ -100,6 +100,9 @@ export function rememberStore(v, store) {
 }
 
 const initial = (name) => (name || '?').trim().slice(0, 1).toUpperCase();
+const avatarHtml = (c, cls = '') => (c?.avatarUrl
+  ? html`<span class="g-avatar ${cls}"><img src="${c.avatarUrl}" alt=""></span>`
+  : html`<span class="g-avatar ${cls}">${initial(c?.name)}</span>`);
 
 function signInCard(root, again, v = null) {
   setHtml(root, html`<section class="g-join">
@@ -218,7 +221,7 @@ function scanBarHtml(v, store) {
   if (v.tables === false) return '';
   const name = session.customer?.name || v.company.name;
   return html`<div class="g-scanbar">
-    <span class="g-scanbar__who"><span class="g-avatar g-avatar--sm">${initial(name)}</span>
+    <span class="g-scanbar__who">${avatarHtml(session.customer, 'g-avatar--sm')}
       <span class="g-scanbar__text"><strong>${name}</strong><small>${store?.name ?? v.company.name}</small></span></span>
     <button type="button" class="g-scanbar__btn" data-scan-spot>${icon('scan')}<span>${t('db.scanSpot')}</span></button>
   </div><p class="g-hint g-scanbar__hint">${t('db.scanSpotSub')}</p>`;
@@ -374,7 +377,7 @@ function memberCardHtml(v, d) {
   return html`<section class="g-member" aria-label="${t('db.member', { company: v.company.name })}">
     <div class="g-member__top">
       <div><p class="g-member__hi">${t('db.hi', { name: c.name || t('account.guest') })}</p><p class="g-member__sub">${t('db.member', { company: v.company.name })}</p></div>
-      <a class="g-avatar" href="${co}/me" data-link aria-label="${t('me.title')}">${initial(c.name)}</a></div>
+      <a href="${co}/me" data-link aria-label="${t('me.title')}">${avatarHtml(c)}</a></div>
     <div class="g-member__stats">
       ${l && html`<a class="g-stat" href="${co}/rewards" data-link><span class="g-stat__label">${t('db.points')}</span><strong class="g-stat__value g-num">${l.balance}</strong></a>`}
       <a class="g-stat" href="${co}/wallet" data-link><span class="g-stat__label">${t('db.wallet')}</span><strong class="g-stat__value g-num">${walletValue}</strong></a>
@@ -500,9 +503,10 @@ export async function mountMe(root, { company, features = {}, navigate }) {
     const providers = [...c.providers.map((p) => t(`provider.${p}`)), ...(c.loginPhone ? [t('provider.password')] : [])];
     const l = d.loyalty;
     setHtml(root, html`<section class="g-profile">
-        <span class="g-avatar g-avatar--big">${initial(c.name)}</span>
+        ${avatarHtml(c, 'g-avatar--big')}
         <div class="g-profile__text"><h1 class="g-profile__name">${c.name || t('account.guest')}</h1>
           <p class="g-hint">${c.phone ?? c.loginPhone ?? t('account.noPhone')}${c.phone ? html` · <span class="g-verified">${icon('shield')}${t('me.verified')}</span>` : ''}</p>
+          ${c.email && html`<p class="g-hint">${c.email}${c.emailVerified ? ' ✓' : ''}</p>`}
           ${providers.length > 0 && html`<p class="g-hint">${t('account.signedVia', { list: providers.join(' · ') })}</p>`}</div>
         <button type="button" class="g-iconbtn" data-act="rename" aria-label="${t('account.rename')}">${icon('edit')}</button></section>
       <div class="g-statrow">

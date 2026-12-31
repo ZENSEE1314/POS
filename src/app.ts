@@ -91,7 +91,7 @@ type Handler = (ctx: { db: Db; actor: Actor; token: string; params: string[]; bo
 interface Route { method: string; pattern: RegExp; auth: boolean; key: string; handler: Handler }
 
 async function readRaw(req: IncomingMessage): Promise<string> {
-  const max = req.url?.startsWith('/api/guest-theme/images/') ? MAX_IMAGE_BODY_BYTES : MAX_BODY_BYTES;
+  const max = req.url?.startsWith('/api/guest-theme/images/') || req.url?.startsWith('/api/guest/me/avatar') ? MAX_IMAGE_BODY_BYTES : MAX_BODY_BYTES;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {

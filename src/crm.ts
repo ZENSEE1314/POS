@@ -64,6 +64,79 @@ async function tenantIdByCode(db: Db, company: unknown): Promise<number | null> 
   return t ? Number(t.id) : null;
 }
 
+/** Auto-names shown until a real nickname is captured; still counts as missing. */
+export const isPlaceholderName = (name: unknown): boolean =>
+  typeof name !== 'string' || !name.trim() || /^会员\d{4}$/.test(name.trim()) || /^微信会员/.test(name.trim());
+
+const CN_MOBILE = /^1[3-9]\d{9}$/;
+const cleanPhone = (v: unknown): string | null => {
+  const s = typeof v === 'string' ? v.replace(/[\s\-().]/g, '').replace(/^\+?86(?=1\d{10}$)/, '') : '';
+  return CN_MOBILE.test(s) ? s : null;
+};
+
+/**
+ * Backfills blank profile fields from everything already known about this
+ * person: CRM contacts at other venues, their staff record (same WeChat),
+ * member wallet name, past bookings. wx.login alone gives only an openid,
+ * so a guest who entered via 进入会员服务 (never tapped one-tap sign-up)
+ * used to stay "guest / Not verified" forever even though the system knew
+ * them as staff or from an earlier sign-up. Never overwrites real data;
+ * a placeholder auto-name is replaced by a real one, and when nothing is
+ * known yet an auto-name is set so Me/CRM never show a blank guest.
+ */
+export async function backfillCustomerProfile(db: Db, customerId: number): Promise<void> {
+  const c = await db.one(
+    'SELECT display_name, phone, email, email_verified_at, avatar_url FROM customers WHERE id = ?', [customerId]);
+  if (!c) return;
+  const contacts = await db.all(
+    `SELECT name, phone, email, email_verified_at, avatar_url FROM crm_contacts
+     WHERE customer_id = ? ORDER BY last_seen_at DESC`, [customerId]).catch(() => []);
+  const staff = await db.one(
+    `SELECT e.name, e.phone FROM employees e WHERE e.customer_id = ?
+        OR (e.wechat_mp_openid IS NOT NULL AND e.wechat_mp_openid IN
+            (SELECT subject FROM customer_identities WHERE customer_id = ? AND provider = 'wechat'))
+     ORDER BY e.active DESC, e.id LIMIT 1`, [customerId, customerId]).catch(() => null);
+  const booking = await db.one(
+    `SELECT name, phone FROM bookings WHERE customer_id = ? AND (name <> '' OR phone <> '')
+     ORDER BY created_at DESC LIMIT 1`, [customerId]).catch(() => null);
+  const knownPhone = cleanPhone(c.phone)
+    ?? contacts.map((x: any) => cleanPhone(x.phone)).find(Boolean)
+    ?? cleanPhone(staff?.phone) ?? cleanPhone(booking?.phone) ?? null;
+  const member = knownPhone
+    ? await db.one("SELECT name FROM members WHERE phone = ? AND name <> '' ORDER BY id LIMIT 1", [knownPhone]).catch(() => null)
+    : null;
+  const realName = [c.display_name, ...contacts.map((x: any) => x.name), staff?.name, member?.name, booking?.name]
+    .find((n) => typeof n === 'string' && n.trim() && !isPlaceholderName(n))?.trim().slice(0, MAX_NAME);
+  const emailRow = contacts.find((x: any) => x.email);
+  const avatar = c.avatar_url || contacts.find((x: any) => x.avatar_url)?.avatar_url || '';
+  const openid = (await db.one(
+    "SELECT subject FROM customer_identities WHERE customer_id = ? AND provider = 'wechat' ORDER BY id LIMIT 1",
+    [customerId]).catch(() => null))?.subject as string | undefined;
+  const name = realName
+    ?? (knownPhone ? `会员${knownPhone.slice(-4)}` : openid ? `微信会员${openid.slice(-4)}` : c.display_name || '');
+  // Only claim the phone as verified when no other account owns it; a clash
+  // is resolved by the getPhoneNumber merge path, not by guessing here.
+  let phone = c.phone as string | null;
+  if (!phone && knownPhone) {
+    const owner = await db.one('SELECT id FROM customers WHERE phone = ? AND id <> ?', [knownPhone, customerId]);
+    if (!owner) phone = knownPhone;
+  }
+  await db.run(
+    `UPDATE customers SET display_name = ?, phone = ?, email = COALESCE(email, ?),
+       email_verified_at = COALESCE(email_verified_at, ?), avatar_url = ?
+     WHERE id = ?`,
+    [name, phone, emailRow?.email ?? null, emailRow?.email_verified_at ?? null, avatar, customerId]);
+  // Every venue contact of this person shows the same completed profile.
+  await db.run(
+    `UPDATE crm_contacts SET name = CASE WHEN ? <> '' THEN ? ELSE name END,
+       phone = COALESCE(?, phone), email = COALESCE(email, ?),
+       email_verified_at = COALESCE(email_verified_at, ?),
+       avatar_url = CASE WHEN ? <> '' THEN ? ELSE avatar_url END
+     WHERE customer_id = ?`,
+    [name, name, phone, emailRow?.email ?? null, emailRow?.email_verified_at ?? null, avatar, avatar, customerId])
+    .catch(() => { /* pre-migration-40 database in a test double */ });
+}
+
 /**
  * Records/refreshes the CRM contact for a customer. Called on WeChat sign-in
  * (company known from the entry link, else platform row tenant_id NULL) and
@@ -76,8 +149,9 @@ export async function recordCrmContact(
   opts: { company?: unknown; tenantId?: number | null; source?: string; consent?: CrmConsent } = {},
 ): Promise<void> {
   const tenantId = opts.tenantId !== undefined ? opts.tenantId : await tenantIdByCode(db, opts.company);
+  await backfillCustomerProfile(db, customerId);
   const c = await db.one(
-    `SELECT cu.display_name, cu.phone, cu.email, cu.email_verified_at,
+    `SELECT cu.display_name, cu.phone, cu.email, cu.email_verified_at, cu.avatar_url,
             (SELECT subject FROM customer_identities WHERE customer_id = cu.id AND provider = 'wechat' ORDER BY id LIMIT 1) AS openid,
             (SELECT union_id FROM customer_identities WHERE customer_id = cu.id AND provider = 'wechat' ORDER BY id LIMIT 1) AS union_id
      FROM customers cu WHERE cu.id = ?`, [customerId]);
@@ -102,6 +176,7 @@ export async function recordCrmContact(
     };
     const values = {
       name: c.display_name || existing?.name || platform?.name || '',
+      avatarUrl: c.avatar_url || existing?.avatar_url || platform?.avatar_url || '',
       phone: c.phone ?? existing?.phone ?? platform?.phone ?? null,
       email: c.email ?? existing?.email ?? platform?.email ?? null,
       emailVerifiedAt: c.email_verified_at ?? existing?.email_verified_at ?? platform?.email_verified_at ?? null,
@@ -112,20 +187,20 @@ export async function recordCrmContact(
     const consentAt = consent ? now : (existing?.consent_at ?? platform?.consent_at ?? null);
     if (existing) {
       await t.run(
-        `UPDATE crm_contacts SET name = ?, phone = ?, email = ?, email_verified_at = ?, wechat_openid = ?,
+        `UPDATE crm_contacts SET name = ?, avatar_url = ?, phone = ?, email = ?, email_verified_at = ?, wechat_openid = ?,
            wechat_unionid = ?, consent_wechat = ?, consent_sms = ?, consent_email = ?, consent_at = ?,
            source = CASE WHEN ? <> '' THEN ? ELSE source END, updated_at = ?, last_seen_at = ?
          WHERE id = ?`,
-        [values.name, values.phone, values.email, values.emailVerifiedAt, values.openid, values.unionId,
+        [values.name, values.avatarUrl, values.phone, values.email, values.emailVerifiedAt, values.openid, values.unionId,
           values.wechat, values.sms, values.emailConsent, consentAt,
           opts.source ?? '', opts.source ?? '', now, now, existing.id]);
     } else {
       await t.run(
-        `INSERT INTO crm_contacts (tenant_id, customer_id, name, phone, email, email_verified_at,
+        `INSERT INTO crm_contacts (tenant_id, customer_id, name, avatar_url, phone, email, email_verified_at,
            wechat_openid, wechat_unionid, source, consent_wechat, consent_sms, consent_email, consent_at,
            created_at, updated_at, last_seen_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [tenantId, customerId, values.name, values.phone, values.email, values.emailVerifiedAt,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [tenantId, customerId, values.name, values.avatarUrl, values.phone, values.email, values.emailVerifiedAt,
           values.openid, values.unionId, opts.source ?? '', values.wechat, values.sms, values.emailConsent,
           consentAt, now, now, now]);
     }
@@ -134,6 +209,7 @@ export async function recordCrmContact(
 
 /** What the guest sees about their own CRM profile + what is still missing. */
 export async function crmProfile(db: Db, customerId: number, company?: unknown) {
+  await backfillCustomerProfile(db, customerId);
   const tenantId = await tenantIdByCode(db, company);
   const contact = await db.one(
     tenantId === null
@@ -150,7 +226,8 @@ export async function crmProfile(db: Db, customerId: number, company?: unknown) 
       wechat: Boolean(contact?.consent_wechat), sms: Boolean(contact?.consent_sms), email: Boolean(contact?.consent_email),
     },
     missing: [
-      ...(!c?.display_name ? ['name'] : []),
+      ...(isPlaceholderName(c?.display_name) ? ['name'] : []),
+      ...(!c?.avatar_url ? ['avatar'] : []),
       ...(!c?.phone ? ['phone'] : []),
       ...(!c?.email ? ['email'] : !c?.email_verified_at ? ['emailVerify'] : []),
     ],
@@ -189,6 +266,34 @@ export async function saveCrmProfile(db: Db, customerId: number, company: unknow
   if (input.subscribe && Object.values(input.subscribe).includes('accept') && consent.wechat === undefined) consent.wechat = true;
   await recordCrmContact(db, customerId, { company, source: 'wechat-signup', consent: Object.keys(consent).length ? consent : undefined });
   return crmProfile(db, customerId, company);
+}
+
+const AVATAR_MAX_BYTES = 300 * 1024;
+
+/**
+ * Stores a WeChat chooseAvatar image (sent as a data URL by the mini
+ * program) and points customers.avatar_url at the serving route, so Me,
+ * the member card and Admin CRM all show the same picture.
+ */
+export async function saveCustomerAvatar(db: Db, customerId: number, company: unknown, dataUrl: unknown) {
+  const m = typeof dataUrl === 'string' ? /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim()) : null;
+  if (!m) throw new DomainError('avatar must be a png, jpeg or webp image', 422);
+  const bytes = Buffer.from(m[2], 'base64');
+  if (!bytes.length || bytes.length > AVATAR_MAX_BYTES) throw new DomainError('avatar image is too large', 422);
+  const now = Date.now();
+  await db.run(
+    `INSERT INTO customer_avatars (customer_id, mime, data, updated_at) VALUES (?,?,?,?)
+     ON CONFLICT (customer_id) DO UPDATE SET mime = EXCLUDED.mime, data = EXCLUDED.data, updated_at = EXCLUDED.updated_at`,
+    [customerId, m[1], m[2], now]);
+  await db.run('UPDATE customers SET avatar_url = ? WHERE id = ?', [`/api/guest/avatar/${customerId}?v=${now}`, customerId]);
+  await recordCrmContact(db, customerId, { company, source: 'wechat-signup' });
+  return crmProfile(db, customerId, company);
+}
+
+export async function customerAvatar(db: Db, customerId: number): Promise<{ mime: string; bytes: Buffer }> {
+  const row = await db.one('SELECT mime, data FROM customer_avatars WHERE customer_id = ?', [customerId]);
+  if (!row) throw new DomainError('avatar not found', 404);
+  return { mime: row.mime, bytes: Buffer.from(row.data, 'base64') };
 }
 
 /** Sends (or queues) the 6-digit email verification code. Returns devCode only in mock mode. */
@@ -250,7 +355,7 @@ export function listCrmContacts(db: Db, actor: Actor, search = '') {
   require_(actor, 'admin.write');
   const q = `%${search.trim()}%`;
   return db.all(
-    `SELECT id, customer_id AS "customerId", name, phone, email, email_verified_at AS "emailVerifiedAt",
+    `SELECT id, customer_id AS "customerId", name, avatar_url AS "avatarUrl", phone, email, email_verified_at AS "emailVerifiedAt",
             wechat_openid AS "wechatId", wechat_unionid AS "wechatUnionId", source,
             consent_wechat AS "consentWechat", consent_sms AS "consentSms", consent_email AS "consentEmail",
             created_at AS "createdAt", last_seen_at AS "lastSeenAt"
