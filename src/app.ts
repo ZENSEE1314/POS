@@ -5,7 +5,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import type { Db } from './db.ts';
 import { audit, DomainError } from './db.ts';
-import { actorFromToken, bindStaffMp, can, exchangeStaffMpSession, hashSessionToken, isLiveSession, login, requestStaffMp, require_, staffMpLogin, switchStore, whoOf } from './auth.ts';
+import { actorFromToken, bindStaffMp, can, exchangeStaffMpSession, hashSessionToken, isLiveSession, login, requestStaffMp, staffMpStatus, require_, staffMpLogin, switchStore, whoOf } from './auth.ts';
 import type { Actor } from './auth.ts';
 import { addLine, attachMember, getBill, listOpenTableless, openCounterSale, openTable, payrollSummary, setDiscount, settleIfPaid, transferTable, voidLine } from './bills.ts';
 import { businessOf, requireModule, updateBusiness } from './business.ts';
@@ -239,6 +239,7 @@ export function createAppWithMetrics(db: Db, env: NodeJS.ProcessEnv = process.en
   });
   route('POST', '/api/mp/admin/session', false, ({ db, body }) => exchangeStaffMpSession(db, String(body.code ?? '')));
   route('POST', '/api/mp/staff/request', false, ({ db, body }) => requestStaffMp(db, String(body.code ?? ''), String(body.name ?? '')));
+  route('POST', '/api/mp/staff/status', false, ({ db, body }) => staffMpStatus(db, String(body.code ?? '')));
   route('POST', '/api/mp/admin/bind', true, async ({ db, actor, body }) => {
     const r = await bindStaffMp(db, actor, String(body.code ?? ''));
     await logEvent(db, 'info', 'auth.mp_admin_bound', 'staff bound WeChat mini program login', { actorId: actor.id });
