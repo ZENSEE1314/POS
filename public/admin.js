@@ -83,8 +83,9 @@ export function mountAdmin(root) {
           { label: t('admin.name'), cell: (x) => x.name }, { label: t('login.username'), cell: (x) => x.username },
           { label: t('reports.role'), cell: (x) => tOr(`role.${x.role}`, x.role) },
           { label: t('reports.store'), cell: (x) => (x.storeId === null ? t('admin.allStores') : stores.get(x.storeId)?.name ?? (x.storeId === app.actor.storeId ? app.store.name : `#${x.storeId}`)) },
+          { label: t('admin.referralCode'), cell: (x) => html`<strong>${x.referralCode || '-'}</strong>${x.referredCompanies ? html`<br><span class="muted">${t('admin.referredCompanies', { n: x.referredCompanies })}</span>` : ''}` },
           { label: t('common.status'), cell: (x) => activeBadge(x.active) },
-          ...(can('hq.write') ? [{ label: t('common.actions'), cell: (x) => html`<div class="row">${btn('toggleStaff', x.id, x.active ? t('admin.deactivate') : t('admin.activate'), x.active ? 'btn--danger' : 'btn--ghost')}${btn('resetPin', x.id, t('admin.resetPin'))}</div>` }] : [])] });
+          ...(can('hq.write') ? [{ label: t('common.actions'), cell: (x) => html`<div class="row">${btn('toggleStaff', x.id, x.active ? t('admin.deactivate') : t('admin.activate'), x.active ? 'btn--danger' : 'btn--ghost')}${btn('resetPin', x.id, t('admin.resetPin'))}${btn('editReferral', x.id, t('admin.editReferral'))}</div>` }] : [])] });
       },
       dialog: null,
     },
@@ -224,6 +225,15 @@ export function mountAdmin(root) {
     });
   };
 
+  const editReferral = (el) => {
+    const s = rowOf(el);
+    return formDialog({
+      title: t('admin.editReferral'), intro: `${s.name} · ${t('admin.referralHint')}`, submit: 'common.save',
+      fields: [{ name: 'referralCode', label: t('admin.referralCode'), value: s.referralCode || '', required: true, hint: t('admin.referralCodeHint') }],
+      onSubmit: async (v) => { await patch(`/api/staff/${s.id}`, { referralCode: String(v.referralCode).trim().toUpperCase() }); await reload(); },
+    });
+  };
+
   setHtml(root, html`<section aria-labelledby="ad-title"><h2 id="ad-title" class="view-title">${t('nav.admin')}</h2>
     <div class="chips" role="group" aria-label="${t('nav.admin')}">${sectionIds.map((id) =>
       html`<button type="button" class="chip" data-action="section" data-id="${id}" aria-pressed="${pressed(id === active)}">${t(SECTION_LABELS[id] ?? `admin.${id}`)}</button>`)}</div>
@@ -250,6 +260,7 @@ export function mountAdmin(root) {
       venueQr: showVenueQr,
       toggleStaff: staffToggle,
       resetPin,
+      editReferral,
       ...printerActions({ rowOf, reload }),
       // Sections may bring their own buttons (App design: upload or remove the logo and cover).
       ...Object.assign({}, ...Object.values(sections).map((s) => s.actions ?? {})),

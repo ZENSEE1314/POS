@@ -4,7 +4,7 @@ import { hashPin } from './auth.ts';
 import { applyGuestPreset, BUSINESS_TYPES, isBusinessType, MODULE_PRESETS } from './business.ts';
 import type { BusinessType } from './business.ts';
 import { placeOf } from './hq.ts';
-import { resellerIdForCode } from './resellers.ts';
+import { ensureReferralCode, referralForCode } from './resellers.ts';
 
 const CODE_PATTERN = /^[a-z0-9][a-z0-9-]{1,30}$/i;
 const USERNAME_PATTERN = /^[a-z0-9._-]{2,32}$/i;
@@ -41,11 +41,11 @@ export async function createCompany(db: Db, input: NewCompany, { requireAddress 
   const type = input.businessType ?? 'bar';
   if (!isBusinessType(type)) throw new DomainError(`businessType must be one of ${BUSINESS_TYPES.join(', ')}`, 422);
   const place = placeOf(input, requireAddress);
-  const resellerId = await resellerIdForCode(db, input.partnerCode);
+  const { resellerId, employeeId: referredBy } = await referralForCode(db, input.partnerCode);
   return db.tx(async (t) => {
     if (await t.one('SELECT 1 AS x FROM tenants WHERE lower(code) = lower(?)', [input.code])) throw new DomainError('company code already taken', 409);
-    const tenantId = await t.insert('INSERT INTO tenants (name, code, created_at, business_type, reseller_id) VALUES (?,?,?,?,?)',
-      [input.name.trim(), input.code, Date.now(), type, resellerId]);
+    const tenantId = await t.insert('INSERT INTO tenants (name, code, created_at, business_type, reseller_id, referred_by_employee_id) VALUES (?,?,?,?,?,?)',
+      [input.name.trim(), input.code, Date.now(), type, resellerId, referredBy]);
     await applyGuestPreset(t, tenantId, type);
     const storeId = await t.insert('INSERT INTO stores (tenant_id, name, code, douyin_poi_id, created_at, city, address, postal_code) VALUES (?,?,?,?,?,?,?,?)',
       [tenantId, input.storeName.trim(), 'MAIN', input.douyinPoiId ?? null, Date.now(), place.city, place.address, place.postalCode]);
@@ -55,6 +55,7 @@ export async function createCompany(db: Db, input: NewCompany, { requireAddress 
       await t.run('INSERT INTO commission_rules (store_id, role, category, bps, fixed) VALUES (?,?,?,?,?)', [storeId, 'sales', null, 500, 0]);
       await t.run('INSERT INTO commission_rules (store_id, role, category, bps, fixed) VALUES (?,?,?,?,?)', [storeId, 'waiter', null, 200, 0]);
     }
+    await ensureReferralCode(t, ownerId);
     await audit(t, { tenantId, storeId, actorId: ownerId }, 'company.create', 'tenant', tenantId, { code: input.code, name: input.name, businessType: type });
     return { tenantId, storeId, ownerId };
   });

@@ -6,6 +6,7 @@ import { audit, DomainError } from './db.ts';
 import type { Actor, Role } from './auth.ts';
 import { can, hashPin, isTenantWide, require_, whoOf } from './auth.ts';
 import { cleanPhone } from './phone.ts';
+import { ensureReferralCode } from './resellers.ts';
 
 const JOIN_CODE_LENGTH = 6;
 /** No 0/O/1/I: codes are read out loud and typed on phones. */
@@ -159,6 +160,7 @@ export async function approveJoin(db: Db, actor: Actor, id: number, b: Record<st
     const employeeId = await t.insert(`INSERT INTO employees (tenant_id, store_id, name, role, pin_hash, username, department_id, phone, joined_at)
       VALUES (?,?,?,?,?,?,?,?,?)`, [actor.tenantId, j.store_id, j.name, role, j.pin_hash, j.username, j.department_id, j.phone, Date.now()]);
     await t.run("UPDATE staff_joins SET status = 'approved', decided_by = ?, decided_at = ?, employee_id = ? WHERE id = ?", [actor.id, Date.now(), employeeId, id]);
+    await ensureReferralCode(t, employeeId);
     await audit(t, whoOf(actor), 'staff.join.approve', 'employee', employeeId, { joinId: id, role });
     return employeeId;
   });

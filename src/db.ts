@@ -839,6 +839,16 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
          OR kind LIKE 'tile-%')`,
     ],
   },
+  {
+    // Every staff user has their own referral code (推荐码): a new company signing up
+    // with it is credited to that user. Admin can view/edit it in Admin > Staff.
+    id: 32,
+    statements: [
+      'ALTER TABLE employees ADD COLUMN IF NOT EXISTS referral_code TEXT',
+      'CREATE UNIQUE INDEX IF NOT EXISTS employees_referral_code_uq ON employees (upper(referral_code)) WHERE referral_code IS NOT NULL',
+      'ALTER TABLE tenants ADD COLUMN IF NOT EXISTS referred_by_employee_id BIGINT',
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {

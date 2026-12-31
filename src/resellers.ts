@@ -10,6 +10,8 @@ const CODE_BYTES = 4;
 const MAX_FIELD = 80;
 const text = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, MAX_FIELD) : '');
 const newCode = () => randomBytes(CODE_BYTES).toString('hex').toUpperCase();
+export const newReferralCode = newCode;
+export const REFERRAL_CODE_PATTERN = CODE_PATTERN;
 
 export async function listResellers(db: Db) {
   const rows = await db.all(`SELECT r.*,
@@ -57,9 +59,31 @@ export async function resellerCompanies(db: Db, id: number) {
 
 /** Sign-up: a partner code links the new company to that reseller. An unknown code is refused so the typo is noticed. */
 export async function resellerIdForCode(db: Db, code: unknown): Promise<number | null> {
+  return (await referralForCode(db, code)).resellerId;
+}
+
+/** Sign-up code: a reseller 渠道码, or any staff user's own referral code (credited to that user). */
+export async function referralForCode(db: Db, code: unknown): Promise<{ resellerId: number | null; employeeId: number | null }> {
   const c = text(code).toUpperCase();
-  if (!c) return null;
-  const r = await db.one('SELECT id FROM resellers WHERE code = ? AND active', [c]);
-  if (!r) throw new DomainError('partner code not found', 422);
-  return Number(r.id);
+  if (!c) return { resellerId: null, employeeId: null };
+  const r = await db.one('SELECT id FROM resellers WHERE upper(code) = ? AND active', [c]);
+  if (r) return { resellerId: Number(r.id), employeeId: null };
+  const e = await db.one('SELECT id FROM employees WHERE upper(referral_code) = ? AND active', [c]);
+  if (e) return { resellerId: null, employeeId: Number(e.id) };
+  throw new DomainError('partner code not found', 422);
+}
+
+/** Give a user a referral code if they have none yet (existing users included). */
+export async function ensureReferralCode(db: Db, employeeId: number): Promise<string> {
+  const cur = await db.one('SELECT referral_code FROM employees WHERE id = ?', [employeeId]);
+  if (cur?.referral_code) return cur.referral_code;
+  for (let i = 0; i < 10; i++) {
+    try {
+      const row = await db.one('UPDATE employees SET referral_code = ? WHERE id = ? AND referral_code IS NULL RETURNING referral_code', [newCode(), employeeId]);
+      if (row) return row.referral_code;
+      const again = await db.one('SELECT referral_code FROM employees WHERE id = ?', [employeeId]);
+      if (again?.referral_code) return again.referral_code;
+    } catch (e: any) { if (e?.code !== '23505') throw e; }
+  }
+  throw new DomainError('could not generate a referral code, try again', 409);
 }

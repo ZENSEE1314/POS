@@ -4,6 +4,7 @@ import type { Actor, Role } from './auth.ts';
 import { hashPin, isTenantWide, require_, whoOf } from './auth.ts';
 import { validStation } from './printers.ts';
 import { cleanBarcode } from './retail.ts';
+import { ensureReferralCode, REFERRAL_CODE_PATTERN } from './resellers.ts';
 
 const MIN_PIN_LENGTH = 4;
 const TABLE_KINDS = ['bar', 'booth', 'room'];
@@ -173,14 +174,20 @@ export async function deleteRule(db: Db, actor: Actor, id: number): Promise<void
 
 // ---- staff --------------------------------------------------------------------------------------
 
-export function listStaff(db: Db, actor: Actor) {
+export async function listStaff(db: Db, actor: Actor) {
   require_(actor, 'admin.write');
-  return db.all(
-    `SELECT e.id, e.username, e.name, e.role, e.store_id AS "storeId", e.active, e.department_id AS "departmentId", e.phone FROM employees e
+  const rows = await db.all(
+    `SELECT e.id, e.username, e.name, e.role, e.store_id AS "storeId", e.active, e.department_id AS "departmentId", e.phone,
+       e.referral_code AS "referralCode",
+       (SELECT COUNT(*) FROM tenants t WHERE t.referred_by_employee_id = e.id) AS "referredCompanies"
+     FROM employees e
      WHERE e.tenant_id = ? AND (e.store_id = ? OR e.store_id IS NULL OR ?) ORDER BY e.id`, [actor.tenantId, actor.storeId, actor.role === 'owner']);
+  // Every user has their own referral code: fill in anyone created before this existed.
+  for (const r of rows) if (!r.referralCode) r.referralCode = await ensureReferralCode(db, Number(r.id));
+  return rows.map((r) => ({ ...r, referredCompanies: Number(r.referredCompanies) }));
 }
 
-export async function updateStaff(db: Db, actor: Actor, id: number, b: { active?: boolean; pin?: string; name?: string; role?: Role }): Promise<void> {
+export async function updateStaff(db: Db, actor: Actor, id: number, b: { active?: boolean; pin?: string; name?: string; role?: Role; referralCode?: string }): Promise<void> {
   require_(actor, 'hq.write');
   const e = await db.one('SELECT * FROM employees WHERE id = ? AND tenant_id = ?', [id, actor.tenantId]);
   if (!e) throw new DomainError('staff not found', 404);
@@ -189,11 +196,23 @@ export async function updateStaff(db: Db, actor: Actor, id: number, b: { active?
   if (b.role && !ROLES.includes(b.role)) throw new DomainError('unknown role', 422);
   if (b.role && isTenantWide(b.role) !== isTenantWide(e.role)) throw new DomainError('cannot switch between store and tenant-wide roles; create a new account', 422);
   if (b.role && e.id === actor.id && b.role !== e.role) throw new DomainError('you cannot change your own role', 409);
+  let referralCode = e.referral_code;
+  if (b.referralCode !== undefined) {
+    referralCode = String(b.referralCode).trim().toUpperCase();
+    if (!REFERRAL_CODE_PATTERN.test(referralCode)) throw new DomainError('referral code: 4-12 letters or digits', 422);
+    if (await db.one('SELECT 1 AS x FROM employees WHERE upper(referral_code) = ? AND id <> ?', [referralCode, id])) throw new DomainError('that referral code is already used by another user', 409);
+    if (await db.one('SELECT 1 AS x FROM resellers WHERE upper(code) = ?', [referralCode])) throw new DomainError('that code is already used by a reseller', 409);
+  }
   const active = b.active === undefined ? e.active : flag(b.active, 'active');
   const name = b.name === undefined ? e.name : text(b.name, 'name');
   await db.tx(async (t) => {
-    await t.run('UPDATE employees SET active = ?, name = ?, role = ?, pin_hash = ? WHERE id = ?',
-      [active, name, b.role || e.role, b.pin !== undefined ? hashPin(String(b.pin)) : e.pin_hash, id]);
+    try {
+      await t.run('UPDATE employees SET active = ?, name = ?, role = ?, pin_hash = ?, referral_code = ? WHERE id = ?',
+        [active, name, b.role || e.role, b.pin !== undefined ? hashPin(String(b.pin)) : e.pin_hash, referralCode, id]);
+    } catch (err: any) {
+      if (err?.code === '23505') throw new DomainError('that referral code is already used by another user', 409);
+      throw err;
+    }
     if (b.active === false || b.pin !== undefined) await t.run('DELETE FROM sessions WHERE employee_id = ?', [id]);
     await audit(t, whoOf(actor), 'staff.update', 'employee', id, { ...b, pin: b.pin !== undefined ? '***' : undefined });
   });
