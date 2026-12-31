@@ -895,6 +895,17 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
     ],
   },
   {
+    // Customer CRM notes/tags per company (全部顾客): what staff know about a guest stays with
+    // the company that wrote it. person_key is c<customerId> or m<memberId>.
+    id: 39,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS customer_crm_notes (
+        tenant_id BIGINT NOT NULL REFERENCES tenants(id), person_key TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
+        updated_by BIGINT, updated_at BIGINT NOT NULL, PRIMARY KEY (tenant_id, person_key))`,
+    ],
+  },
+  {
     // Pending 商家后台 screen polls for approval and auto-logs in (no reopen).
     id: 37,
     statements: [
