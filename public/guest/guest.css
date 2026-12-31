@@ -570,3 +570,23 @@ div.g-menu__row { cursor: default; }
 .g-tilebtn--big { justify-content: space-between; min-height: 104px; }
 .g-tilebtn--big .g-tileart { width: 84px; height: 84px; }
 .g-tilebtn--big .g-tilebtn__img { width: 110px; height: 84px; object-fit: cover; border-radius: 12px; }
+
+/* Scan-to-bind bar (INS.LIVE 扫码选台) + KTV rooms / tables list */
+.g-scanbar { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-3); padding: var(--space-3);
+  border-radius: 18px; color: #241a08; background: linear-gradient(150deg,#d8bd8a,#b8935a); box-shadow: 0 10px 26px rgb(0 0 0/.35); }
+.g-scanbar__who { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-3); }
+.g-avatar--sm { width: 44px; height: 44px; flex: none; font-size: var(--text-lg); color: #241a08; background: rgb(255 255 255/.55); }
+.g-scanbar__text { display: grid; min-width: 0; }
+.g-scanbar__text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-scanbar__text small { opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-scanbar__btn { flex: none; display: grid; justify-items: center; gap: 2px; min-height: 56px; padding: 8px 14px; cursor: pointer;
+  color: #241a08; font-weight: 700; background: rgb(255 255 255/.35); border: 1px solid rgb(36 26 8/.25); border-radius: 14px; }
+.g-scanbar__btn .g-icon { width: 26px; height: 26px; }
+.g-scanbar__hint { margin: 6px 2px 0; }
+.g-spots__head { margin: var(--space-4) 0 var(--space-2); color: var(--color-fg-strong); }
+.g-spots { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+.g-spot { display: grid; justify-items: start; gap: 2px; padding: var(--space-3); text-align: left; cursor: pointer;
+  color: var(--color-fg); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); min-height: 72px; }
+.g-spot strong { color: var(--color-fg-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.g-spot small { opacity: .75; }
+.g-spot.is-busy { opacity: .65; }

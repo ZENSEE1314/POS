@@ -52,6 +52,7 @@ export async function updateTable(db: Db, actor: Actor, id: number, b: any): Pro
   if (!t) throw new DomainError('table not found', 404);
   const next = {
     name: b.name !== undefined ? text(b.name, 'name') : t.name,
+    kind: b.kind !== undefined ? String(b.kind) : t.kind,
     zone: b.zone ?? t.zone,
     capacity: b.capacity !== undefined ? int(b.capacity, 'capacity', 1) : t.capacity,
     minSpend: b.minSpend !== undefined ? int(b.minSpend, 'minSpend') : t.min_spend,
@@ -59,10 +60,11 @@ export async function updateTable(db: Db, actor: Actor, id: number, b: any): Pro
     active: b.active !== undefined ? flag(b.active, 'active') : t.active,
   };
   if (next.name !== t.name && (await db.one('SELECT 1 AS x FROM dining_tables WHERE store_id = ? AND name = ? AND id <> ?', [actor.storeId, next.name, id]))) throw new DomainError('table name already used', 409);
+  if (!TABLE_KINDS.includes(next.kind)) throw new DomainError(`kind must be one of ${TABLE_KINDS.join(', ')}`, 422);
   if (!next.active && t.status === 'occupied') throw new DomainError('cannot deactivate an occupied table', 409);
   // price changes apply to future bills only: open bills snapshot min_spend/table_fee when opened
-  await db.run('UPDATE dining_tables SET name = ?, zone = ?, capacity = ?, min_spend = ?, table_fee = ?, active = ? WHERE id = ?',
-    [next.name, next.zone, next.capacity, next.minSpend, next.tableFee, next.active, id]);
+  await db.run('UPDATE dining_tables SET name = ?, kind = ?, zone = ?, capacity = ?, min_spend = ?, table_fee = ?, active = ? WHERE id = ?',
+    [next.name, next.kind, next.zone, next.capacity, next.minSpend, next.tableFee, next.active, id]);
   await audit(db, whoOf(actor), 'table.update', 'table', id, b);
 }
 

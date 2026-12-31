@@ -81,3 +81,20 @@ test('admin uploads promo package ads and button images for the home', async () 
   r = await call('DELETE', '/api/guest-theme/images/promo1', undefined, manager);
   assert.equal(r.json.promos.length, 0);
 });
+
+test('venue lists KTV rooms and tables for scan-to-bind, without QR tokens', async () => {
+  const tables = (await call('GET', '/api/tables?all=1', undefined, manager)).json;
+  assert.ok(tables.length > 0);
+  // Admin can turn a table into a KTV room (kind is editable, not create-only).
+  const t0 = tables[0];
+  assert.equal((await call('PATCH', `/api/tables/${t0.id}`, { kind: 'room' }, manager)).status, 200);
+  assert.equal((await call('PATCH', `/api/tables/${t0.id}`, { kind: 'palace' }, manager)).status, 422);
+  const v = (await call('GET', '/api/guest/venue/doloruu')).json;
+  assert.ok(Array.isArray(v.spots) && v.spots.length > 0);
+  assert.equal(v.spots[0].kind, 'room'); // rooms first
+  for (const s of v.spots) {
+    assert.ok(s.name && s.storeCode && typeof s.occupied === 'boolean');
+    assert.equal(s.qr_token, undefined);
+    assert.equal(s.qrToken, undefined);
+  }
+});

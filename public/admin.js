@@ -121,7 +121,7 @@ export function mountAdmin(root) {
     fields: [
       { name: 'name', label: t('admin.name'), required: true, value: x?.name },
       { name: 'zone', label: t('admin.zone'), value: x?.zone },
-      ...(x ? [] : [{ name: 'kind', label: t('admin.kind'), type: 'select', options: options(TABLE_KINDS, (k) => t(`kind.${k}`)) }]),
+      { name: 'kind', label: t('admin.kind'), type: 'select', value: x?.kind ?? 'booth', options: options(TABLE_KINDS, (k) => t(`kind.${k}`)) },
       { name: 'capacity', label: t('admin.capacity'), type: 'int', min: 1, value: x?.capacity ?? 4 },
       ...(hasModule('minSpend') ? [
         { name: 'minSpend', label: t('floor.minSpend'), type: 'money', value: toYuanInput(x?.min_spend ?? 0) },

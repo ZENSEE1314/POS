@@ -1,7 +1,7 @@
 // Member dashboard for one company: home (points, wallet, quick actions, recent activity), Me (profile and settings),
 // wallet, history (orders and bookings), activity, song requests, and switching to another merchant.
 import { t, getLang, LANGS, addStrings } from './i18n.js';
-import { html, setHtml, productName, fmtMoney, fmtBottles, fmtDate, fmtDateTime, session, get, post, patch, saveToken, sheet, toast, toastError, busy, skeleton } from './core.js';
+import { html, setHtml, productName, fmtMoney, fmtBottles, fmtDate, fmtDateTime, session, get, post, patch, saveToken, sheet, toast, toastError, busy, skeleton, isMiniProgram, loadWxSdk } from './core.js';
 import { ensureSignedIn, verifyPhone } from './login.js';
 import { requestsHtml, requestSummary, onCancelRequest } from './extras.js';
 import { orderCard } from './shop.js';
@@ -26,7 +26,7 @@ addStrings({
     'db.noActivity': 'Nothing yet. Your orders, points and requests will show here.', 'db.upcoming': 'Your next booking',
     'db.order': 'Order', 'db.menu': 'Menu', 'db.book': 'Book', 'db.songs': 'Songs', 'db.games': 'Games', 'db.spin': 'Prize wheel',
     'db.rewards': 'Rewards', 'db.invite': 'Invite', 'db.events': 'Events', 'db.history': 'History', 'db.pets': 'Pets', 'db.support': 'Contact', 'db.buddy': 'Buddy Tables',
-    'db.activity': 'Activity', 'db.topup': 'Top up', 'db.takeWine': 'Take wine', 'db.myOrders': 'Orders', 'db.more': 'More', 'db.moreSub': 'Buddy tables, kept bottles and everything else', 'db.orderNow': 'Order now', 'db.close': 'Close', 'db.topupTitle': 'Membership card · Stored value', 'db.topupBonus': 'bonus', 'db.topupGo': 'Top up', 'db.topupHint': 'Top up once, pay faster all night. Ask staff about stored-value offers.', 'db.promo': 'Promo packages', 'db.promoPkg': 'MEMBERSHIP CARD · STORED VALUE', 'db.location': 'Location', 'db.switch': 'Switch merchant', 'db.switchSub': 'Your other places, or find a new one',
+    'db.activity': 'Activity', 'db.topup': 'Top up', 'db.takeWine': 'Take wine', 'db.myOrders': 'Orders', 'db.more': 'More', 'db.moreSub': 'Buddy tables, kept bottles and everything else', 'db.orderNow': 'Order now', 'db.close': 'Close', 'db.topupTitle': 'Membership card · Stored value', 'db.topupBonus': 'bonus', 'db.topupGo': 'Top up', 'db.topupHint': 'Top up once, pay faster all night. Ask staff about stored-value offers.', 'db.scanSpot': 'Scan table / room', 'db.scanSpotSub': 'Scan the QR on your table or KTV room to order and request songs', 'db.scanUseCamera': 'Use WeChat or your camera to scan the QR code on your table or KTV room.', 'db.rooms': 'KTV rooms', 'db.tablesList': 'Tables', 'db.free': 'Free', 'db.occupied': 'In use', 'db.seats': '{n} seats', 'db.promo': 'Promo packages', 'db.promoPkg': 'MEMBERSHIP CARD · STORED VALUE', 'db.location': 'Location', 'db.switch': 'Switch merchant', 'db.switchSub': 'Your other places, or find a new one',
     'db.current': 'Current', 'db.findMore': 'Find more places', 'db.noPlaces': 'You have not visited any other place yet.',
     'db.map': 'Map', 'db.orderAt': 'Order · {store}', 'db.voucherGot': 'Voucher', 'db.atTable': 'Table {table} · {store}',
     'me.title': 'Me', 'me.account': 'My account', 'me.settings': 'Settings', 'me.walletSub': 'Balance, top-ups and stored bottles',
@@ -56,7 +56,7 @@ addStrings({
     'db.noActivity': '暂无动态。您的订单、积分和请求会显示在这里。', 'db.upcoming': '即将到来的预订',
     'db.order': '点单', 'db.menu': '菜单', 'db.book': '预订', 'db.songs': '点歌', 'db.games': '游戏', 'db.spin': '幸运转盘',
     'db.rewards': '积分福利', 'db.invite': '邀请', 'db.events': '活动', 'db.history': '记录', 'db.pets': '宠物', 'db.support': '联系门店', 'db.buddy': '拼桌酒友',
-    'db.activity': '动态', 'db.topup': '充值', 'db.takeWine': '取酒', 'db.myOrders': '订单', 'db.more': '更多功能', 'db.moreSub': '拼桌、存酒等其他功能', 'db.orderNow': '即刻下单', 'db.close': '关闭', 'db.topupTitle': '会员储值尊享', 'db.topupBonus': '赠送', 'db.topupGo': '去充值', 'db.topupHint': '储值一次，全晚买单更快。可向服务员咨询充值优惠。', 'db.promo': '优惠套餐', 'db.promoPkg': '会员储值尊享', 'db.location': '门店', 'db.switch': '切换商家', 'db.switchSub': '去过的其他商家，或发现新商家',
+    'db.activity': '动态', 'db.topup': '充值', 'db.takeWine': '取酒', 'db.myOrders': '订单', 'db.more': '更多功能', 'db.moreSub': '拼桌、存酒等其他功能', 'db.orderNow': '即刻下单', 'db.close': '关闭', 'db.topupTitle': '会员储值尊享', 'db.topupBonus': '赠送', 'db.topupGo': '去充值', 'db.topupHint': '储值一次，全晚买单更快。可向服务员咨询充值优惠。', 'db.scanSpot': '扫码选台/包厢', 'db.scanSpotSub': '扫描桌上或包厢内的二维码，即可点单、点歌', 'db.scanUseCamera': '请用微信或相机扫描桌上/包厢内的二维码。', 'db.rooms': 'KTV包厢', 'db.tablesList': '卡座吧台', 'db.free': '空闲', 'db.occupied': '使用中', 'db.seats': '{n}人', 'db.promo': '优惠套餐', 'db.promoPkg': '会员储值尊享', 'db.location': '门店', 'db.switch': '切换商家', 'db.switchSub': '去过的其他商家，或发现新商家',
     'db.current': '当前', 'db.findMore': '发现更多商家', 'db.noPlaces': '您还没有去过其他商家。',
     'db.map': '导航', 'db.orderAt': '订单 · {store}', 'db.voucherGot': '兑换券', 'db.atTable': '{table} 桌 · {store}',
     'me.title': '我的', 'me.account': '我的账户', 'me.settings': '设置', 'me.walletSub': '余额、充值与存酒',
@@ -212,6 +212,37 @@ function tableCardHtml(v) {
 }
 
 /** The venue WiFi with a copy button, when the owner filled it in (Admin > Locations). */
+/** INS.LIVE member bar with 扫码选台: in the mini program it opens the native scanner; scanning a
+ *  table/KTV-room QR binds that spot to the session (order, song, bill all go to it). */
+function scanBarHtml(v, store) {
+  if (v.tables === false) return '';
+  const name = session.customer?.name || v.company.name;
+  return html`<div class="g-scanbar">
+    <span class="g-scanbar__who"><span class="g-avatar g-avatar--sm">${initial(name)}</span>
+      <span class="g-scanbar__text"><strong>${name}</strong><small>${store?.name ?? v.company.name}</small></span></span>
+    <button type="button" class="g-scanbar__btn" data-scan-spot>${icon('scan')}<span>${t('db.scanSpot')}</span></button>
+  </div><p class="g-hint g-scanbar__hint">${t('db.scanSpotSub')}</p>`;
+}
+
+/** KTV rooms first, then tables: name, seats and free/in-use. Tap = scan that spot's QR to bind it. */
+function spotsHtml(v, store) {
+  const spots = (v.spots ?? []).filter((s) => !store || s.storeCode === store.code);
+  if (!spots.length) return '';
+  const group = (label, list) => list.length && html`<h3 class="g-spots__head">${label}</h3>
+    <div class="g-spots">${list.map((s) => html`<button type="button" class="g-spot ${s.occupied ? 'is-busy' : ''}" data-scan-spot>
+      <strong>${s.name}</strong><small>${[s.zone, t('db.seats', { n: s.capacity })].filter(Boolean).join(' · ')}</small>
+      <span class="g-badge g-badge--${s.occupied ? 'warn' : 'ok'}">${t(s.occupied ? 'db.occupied' : 'db.free')}</span></button>`)}</div>`;
+  return html`<section aria-label="${t('db.rooms')}">${group(t('db.rooms'), spots.filter((s) => s.kind === 'room'))}
+    ${group(t('db.tablesList'), spots.filter((s) => s.kind !== 'room'))}</section>`;
+}
+
+async function openScanner() {
+  if (isMiniProgram()) {
+    try { (await loadWxSdk()).miniProgram.navigateTo({ url: '/pages/scan/scan' }); return; } catch { /* fall through */ }
+  }
+  toast(t('db.scanUseCamera'));
+}
+
 function wifiHtml(store) {
   if (!store?.wifiSsid) return '';
   return html`<div class="g-where">${icon('globe', 'g-where__icon')}<span class="g-where__text"><strong>${t('db.wifi', { name: store.wifiSsid })}</strong>
@@ -376,15 +407,18 @@ export async function mountDashboard(root, v, { store, navigate, newsHtml, cover
   setHtml(root, html`${coverHtml}
     ${switcherHtml(v, store)}
     ${promoHtml(v)}
+    ${scanBarHtml(v, store)}
     <div data-member>${session.customer ? html`<div class="g-skel g-skel--card"></div>` : ''}</div>
     ${tableCardHtml(v)}
     ${homeTiles(v, quickActions(v, store))}
+    ${spotsHtml(v, store)}
     ${whereHtml(store)}
     ${wifiHtml(store)}
     <div data-performers></div>
     ${newsHtml}
     <div data-recent></div>`);
   root.addEventListener('click', (e) => {
+    if (e.target.closest('[data-scan-spot]')) { void openScanner(); return; }
     if (e.target.closest('[data-switch]')) { void chooseMerchant(v.company.code, navigate); return; }
     const copy = e.target.closest('[data-copy]');
     if (copy) {

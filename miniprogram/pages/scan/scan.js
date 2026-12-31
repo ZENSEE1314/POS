@@ -11,7 +11,7 @@ Page({
       success: ({ result }) => {
         const path = pathFromScan(result, BASE_URL);
         if (!path) {
-          this.setData({ error: '这不是本店的台位码，请扫描桌上的二维码。' });
+          this.setData({ error: '这不是本店的台位/包厢码，请扫描桌上或包厢内的二维码。' });
           return;
         }
         this.setData({ error: '' });
