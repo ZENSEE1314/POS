@@ -149,7 +149,10 @@ const openSignup = () => formDialog({
   ],
   submit: 'signup.submit',
   onSubmit: async (v) => {
-    const body = { ...v, partnerCode: v.partnerCode || undefined };
+    const partnerCode = String(v.partnerCode ?? '').trim();
+    const body = { ...v };
+    // 渠道码 is optional: blank means direct signup, no reseller. Omit it entirely.
+    if (partnerCode) body.partnerCode = partnerCode; else delete body.partnerCode;
     try {
       await post('/api/signup', body);
     } catch (e) {

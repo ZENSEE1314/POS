@@ -18,7 +18,7 @@ const en = {
 
   'err.badAmount': 'Enter a valid amount, such as 12.50.',
   'err.badQty': 'Enter a valid number with up to 3 decimals.',
-  'err.network': 'Cannot reach the server. Check the connection.',
+  'err.network': 'Cannot reach the server. Check the connection.', 'err.requiredField': 'please fill this in.',
 
   'login.company': 'Company code', 'login.username': 'Username', 'login.pin': 'PIN', 'login.submit': 'Sign in',
   'login.createCompany': 'Create a company', 'login.required': 'Enter company code, username and PIN.',
@@ -26,7 +26,7 @@ const en = {
   'signup.title': 'Create a company', 'signup.intro': 'Sets up your company, first store and an owner account.',
   'signup.company': 'Company name', 'signup.code': 'Company code', 'signup.codeHint': 'Staff type this when signing in. 2 to 31 letters, digits or hyphens.',
   'signup.store': 'First store name', 'signup.ownerName': 'Owner name', 'signup.pinHint': 'At least 6 digits.',
-  'signup.partnerCode': 'Partner code (optional)', 'signup.partnerCodeHint': 'From the reseller who introduced you, if any.',
+  'signup.partnerCode': 'Partner code (optional)', 'signup.partnerCodeHint': 'Leave blank if none — direct signup, no reseller needed.',
   'signup.partnerCodeBad': 'This partner code does not exist. Check it or leave it empty.',
   'signup.submit': 'Create and sign in',
 
@@ -379,7 +379,7 @@ const zh = {
 
   'err.badAmount': '请输入有效金额，例如 12.50。',
   'err.badQty': '请输入有效数字，最多三位小数。',
-  'err.network': '无法连接服务器，请检查网络。',
+  'err.network': '无法连接服务器，请检查网络。', 'err.requiredField': '请填写这一项。',
 
   'login.company': '公司代码', 'login.username': '用户名', 'login.pin': 'PIN 码', 'login.submit': '登录',
   'login.createCompany': '创建公司', 'login.required': '请填写公司代码、用户名和 PIN 码。',
@@ -387,7 +387,7 @@ const zh = {
   'signup.title': '创建公司', 'signup.intro': '将创建公司、第一家门店和店主账号。',
   'signup.company': '公司名称', 'signup.code': '公司代码', 'signup.codeHint': '员工登录时需要输入。2 至 31 位字母、数字或连字符。',
   'signup.store': '第一家门店名称', 'signup.ownerName': '店主姓名', 'signup.pinHint': '至少 6 位数字。',
-  'signup.partnerCode': '渠道码（选填）', 'signup.partnerCodeHint': '如由渠道商推荐，请填写对方提供的渠道码。',
+  'signup.partnerCode': '渠道码（选填）', 'signup.partnerCodeHint': '没有渠道商就留空，直接注册，不影响使用。',
   'signup.partnerCodeBad': '渠道码不存在，请检查或留空。',
   'signup.submit': '创建并登录',
 

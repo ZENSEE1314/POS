@@ -149,7 +149,17 @@ export function formDialog({ title, intro = '', fields = [], submit = 'common.sa
     dlg.querySelector('[data-cancel]').addEventListener('click', () => dlg.close());
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      if (!form.checkValidity()) { form.reportValidity(); return; }
+      if (!form.checkValidity()) {
+        // WeChat web-view may not show/scroll to the native bubble for a required field
+        // above the fold in a long dialog, so submit looks dead. Name + reveal it ourselves.
+        const bad = form.querySelector(':invalid');
+        const label = bad?.closest('.field')?.querySelector('label')?.textContent?.trim();
+        errorEl.textContent = label ? `${label}: ${t('err.requiredField')}` : t('err.requiredField');
+        errorEl.hidden = false;
+        bad?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        bad?.focus({ preventScroll: true });
+        return;
+      }
       const button = form.querySelector('[type=submit]');
       button.disabled = true;
       errorEl.hidden = true;
