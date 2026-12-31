@@ -7,20 +7,24 @@ import { applyGuestPreset } from './business.ts';
 
 /**
  * Safe training tenant for production: a separate, unlisted company (`test`) with its own
- * store, tables, products and one account per role. Nothing here touches a real tenant's
+ * store, tables, products and training accounts that can all see/use admin features. Nothing here touches a real tenant's
  * bills, stock, members or reports (every query in the app is tenant/store scoped).
  * PINs are random and returned once by the platform-admin endpoint; calling it again
  * resets every test PIN and signs the test accounts out. Never use published demo PINs.
  */
 export const TEST_COMPANY_CODE = 'test';
 
+// Zen: every test user must be able to see admin features. Owner is the only role with
+// every admin/payroll/HQ permission, so all training accounts are owners *inside the
+// isolated `test` tenant only*. Usernames keep the job label for training; real tenants'
+// roles/permissions (src/auth.ts) are unchanged.
 const TEST_ROLES: Array<{ username: string; name: string; role: Role; tenantWide: boolean }> = [
-  { username: 'test.owner', name: 'TEST Owner', role: 'owner', tenantWide: true },
-  { username: 'test.finance', name: 'TEST Finance', role: 'finance', tenantWide: true },
-  { username: 'test.manager', name: 'TEST Manager (Admin)', role: 'manager', tenantWide: false },
-  { username: 'test.cashier', name: 'TEST Cashier', role: 'cashier', tenantWide: false },
-  { username: 'test.waiter', name: 'TEST Waiter', role: 'waiter', tenantWide: false },
-  { username: 'test.host', name: 'TEST Host', role: 'host', tenantWide: false },
+  { username: 'test.owner', name: 'TEST Owner (Admin)', role: 'owner', tenantWide: true },
+  { username: 'test.finance', name: 'TEST Finance (Admin)', role: 'owner', tenantWide: true },
+  { username: 'test.manager', name: 'TEST Manager (Admin)', role: 'owner', tenantWide: true },
+  { username: 'test.cashier', name: 'TEST Cashier (Admin)', role: 'owner', tenantWide: true },
+  { username: 'test.waiter', name: 'TEST Waiter (Admin)', role: 'owner', tenantWide: true },
+  { username: 'test.host', name: 'TEST Host (Admin)', role: 'owner', tenantWide: true },
 ];
 
 const TEST_TABLES: Array<[string, string, string, number]> = [
@@ -99,7 +103,7 @@ export async function ensureTestTenant(db: Db): Promise<TestTenant> {
     return {
       company: TEST_COMPANY_CODE, tenantId, storeId, accounts,
       guestPath: `/g/${TEST_COMPANY_CODE}`,
-      note: 'PINs shown once — calling again resets them. Settle test bills in CASH only (online pay is real money). Deactivate with POST /platform/companies/test/active {"active":false}.',
+      note: 'All test accounts can see/use admin features inside the test tenant only. PINs shown once — calling again resets them. Settle test bills in CASH only (online pay is real money). Deactivate with POST /platform/companies/test/active {"active":false}.',
     };
   });
 }
