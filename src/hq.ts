@@ -2,6 +2,7 @@ import type { Db } from './db.ts';
 import { audit, DomainError } from './db.ts';
 import type { Actor, Role } from './auth.ts';
 import { hashPin, isTenantWide, require_, whoOf } from './auth.ts';
+import { ensureReferralCode } from './resellers.ts';
 
 const ROLES: Role[] = ['host', 'waiter', 'cashier', 'manager', 'finance', 'owner'];
 const MIN_PIN_LENGTH = 4;
@@ -91,6 +92,7 @@ export async function createStaff(db: Db, actor: Actor, input: { name: string; u
     if (await t.one('SELECT 1 AS x FROM employees WHERE tenant_id = ? AND lower(username) = lower(?)', [actor.tenantId, input.username])) throw new DomainError('username already used', 409);
     const id = await t.insert('INSERT INTO employees (tenant_id, store_id, name, role, pin_hash, username) VALUES (?,?,?,?,?,?)',
       [actor.tenantId, tenantWide ? null : input.storeId, input.name, input.role, hashPin(input.pin), input.username]);
+    await ensureReferralCode(t, id);
     await audit(t, whoOf(actor), 'staff.create', 'employee', id, { name: input.name, role: input.role, storeId: input.storeId });
     return id;
   });

@@ -323,7 +323,7 @@ const en = {
   'admin.ratePercent': 'Rate (%)', 'admin.ratePercentHint': 'e.g. 5 for 5%.', 'admin.ruleHint': 'A product rule beats a category rule, which beats the default.',
   'admin.deleteRuleAsk': 'Delete this commission rule?', 'admin.allStores': 'All stores', 'admin.deactivate': 'Deactivate',
   'admin.activate': 'Reactivate', 'admin.deactivateAsk': '{name} will be signed out and unable to log in. Continue?',
-  'admin.resetPin': 'Reset PIN', 'admin.newPin': 'New PIN',
+  'admin.resetPin': 'Reset PIN', 'admin.newPin': 'New PIN', 'admin.referralCode': 'Referral code', 'admin.editReferral': 'Edit referral', 'admin.referralHint': 'their own code — a new company signing up with it is credited to them', 'admin.referralCodeHint': '4-12 letters or digits, unique', 'admin.referredCompanies': '{n} companies referred',
 
   'hq.today': 'Today', 'hq.week': 'Last 7 days', 'hq.month': 'Last 30 days', 'hq.range': 'Date range',
   'hq.bills': 'Bills', 'hq.credit': 'On account', 'hq.openBills': 'Open bills', 'hq.stashItems': 'Stash items',
@@ -684,7 +684,7 @@ const zh = {
   'admin.ratePercent': '比例（%）', 'admin.ratePercentHint': '例如 5 表示 5%。', 'admin.ruleHint': '商品规则优先于分类规则，分类规则优先于默认规则。',
   'admin.deleteRuleAsk': '确定删除这条提成规则吗？', 'admin.allStores': '所有门店', 'admin.deactivate': '停用',
   'admin.activate': '重新启用', 'admin.deactivateAsk': '{name} 将被强制退出且无法登录，继续吗？',
-  'admin.resetPin': '重置 PIN', 'admin.newPin': '新 PIN 码',
+  'admin.resetPin': '重置 PIN', 'admin.newPin': '新 PIN 码', 'admin.referralCode': '推荐码', 'admin.editReferral': '修改推荐码', 'admin.referralHint': '每人自己的推荐码，新公司注册填写即记到他名下', 'admin.referralCodeHint': '4-12 位字母或数字，不能重复', 'admin.referredCompanies': '已推荐 {n} 家公司',
 
   'hq.today': '今天', 'hq.week': '近 7 天', 'hq.month': '近 30 天', 'hq.range': '日期范围',
   'hq.bills': '账单数', 'hq.credit': '挂账', 'hq.openBills': '未结账单', 'hq.stashItems': '寄存件数',
