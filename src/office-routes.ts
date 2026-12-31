@@ -5,6 +5,7 @@ import {
   listApprovals, listDepartments, listJoins, myCustomers, myRequests, newDepartmentCode, rejectJoin, setStaffDepartment, updateDepartment,
 } from './office.ts';
 import { myToday, performance, workbenchSummary } from './workbench.ts';
+import { adminDashboard, customerDetail, listCustomers, saveCustomerNote } from './customer-crm.ts';
 
 interface Ctx { db: Db; actor: Actor; params: string[]; body: any; query: URLSearchParams }
 type RouteFn = (method: string, path: string, auth: boolean, handler: (ctx: Ctx) => unknown) => void;
@@ -52,5 +53,10 @@ export function registerOfficeRoutes(route: RouteFn, { num }: { num: (v: unknown
   route('GET', '/api/workbench', true, ({ db, actor }) => workbenchSummary(db, actor));
   route('GET', '/api/performance', true, ({ db, actor, query }) =>
     performance(db, actor, num(query.get('from') ?? 0), num(query.get('to') ?? Date.now() + 1), query.get('all') === '1'));
+  route('GET', '/api/crm/customers', true, ({ db, actor, query }) => listCustomers(db, actor, query.get('q') ?? ''));
+  route('GET', '/api/crm/customers/:key', true, ({ db, actor, params }) => customerDetail(db, actor, params[0]));
+  route('PUT', '/api/crm/customers/:key/note', true, ({ db, actor, params, body }) => saveCustomerNote(db, actor, params[0], body));
+  route('GET', '/api/reports/dashboard', true, ({ db, actor, query }) =>
+    adminDashboard(db, actor, num(query.get('from') ?? 0), num(query.get('to') ?? Date.now() + 1)));
   route('POST', '/api/customers/assign', true, async ({ db, actor, body }) => ({ changed: await assignCustomers(db, actor, body) }));
 }

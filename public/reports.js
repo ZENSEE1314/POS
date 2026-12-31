@@ -16,6 +16,7 @@ const rangeForm = (from, to, extra = '') => html`<form class="panel search-bar" 
 const stat = (label, value) => html`<div class="stat"><span class="stat__label">${label}</span><strong class="stat__value">${value}</strong></div>`;
 
 const SECTIONS = [
+  { id: 'dashboard', perm: 'audit.read' },
   { id: 'daily', perm: 'audit.read' },
   { id: 'payroll', perm: 'payroll.read' },
   ...peopleSections,
@@ -25,6 +26,39 @@ const SECTIONS = [
 ];
 
 const loaders = {
+  async dashboard(el, form) {
+    const fromDay = form?.get('from') ?? toDateInput(Date.now());
+    const toDay = form?.get('to') ?? fromDay;
+    const { from, to } = dayRange(fromDay, toDay);
+    const r = await get(`/api/reports/dashboard?from=${from}&to=${to}`);
+    const exp = r.expenses;
+    setHtml(el, html`${rangeForm(fromDay, toDay)}
+      <div class="stats">${stat(t('reports.revenue'), fmtMoney(r.revenue))}${stat(t('reports.expenses'), fmtMoney(exp.total))}
+        ${stat(t('reports.net'), fmtMoney(r.net))}${stat(t('reports.bills'), r.bills)}
+        ${stat(t('reports.avgBill'), fmtMoney(r.avgBill))}${stat(t('crm.newToday'), r.newCustomers)}</div>
+      <p>${r.covered ? t('reports.covered') : t('reports.notCovered')}</p>
+      <div class="split">
+        <div class="panel"><h3 class="section-title">${t('reports.expenses')}</h3>${dataTable({ caption: t('reports.expenses'), empty: t('common.noData'),
+          rows: [[t('reports.expenseRequests'), exp.expenseRequests], [t('reports.purchaseRequests'), exp.purchaseRequests],
+            [t('reports.purchaseOrders'), exp.purchaseOrders], [t('reports.commission'), exp.commission],
+            [t('reports.gifts'), r.comps], [t('reports.discounts'), r.discounts]],
+          cols: [{ label: t('reports.method'), cell: (x) => x[0] }, { label: t('reports.amount'), cell: (x) => fmtMoney(x[1]), num: true }] })}</div>
+        <div class="panel"><h3 class="section-title">${t('reports.byMethod')}</h3>${dataTable({ caption: t('reports.byMethod'), empty: t('common.noData'), rows: r.byMethod,
+          cols: [{ label: t('reports.method'), cell: (x) => methodLabel(x.method) }, { label: t('reports.count'), cell: (x) => x.n, num: true },
+            { label: t('reports.amount'), cell: (x) => fmtMoney(x.amount), num: true }] })}</div>
+      </div>
+      <div class="split">
+        <div class="panel"><h3 class="section-title">${t('reports.dailySeries')}</h3>${dataTable({ caption: t('reports.dailySeries'), empty: t('common.noData'), rows: r.daily,
+          cols: [{ label: t('reports.date'), cell: (x) => fmtDateTime(x.day) }, { label: t('reports.bills'), cell: (x) => x.bills, num: true },
+            { label: t('reports.revenue'), cell: (x) => fmtMoney(x.sales), num: true },
+            { label: t('reports.expenses'), cell: (x) => fmtMoney(x.expenses), num: true },
+            { label: t('reports.net'), cell: (x) => fmtMoney(x.sales - x.expenses), num: true }] })}</div>
+        <div class="panel"><h3 class="section-title">${t('crm.topCustomers')}</h3>${dataTable({ caption: t('crm.topCustomers'), empty: t('common.noData'), rows: r.topCustomers,
+          cols: [{ label: t('crm.customer'), cell: (x) => x.name || x.phone || '-' }, { label: t('crm.visits'), cell: (x) => x.visits, num: true },
+            { label: t('crm.totalSpend'), cell: (x) => fmtMoney(x.totalSpend), num: true }] })}</div>
+      </div>`);
+  },
+
   async daily(el, form) {
     const day = form?.get('from') ?? toDateInput(Date.now());
     const { from, to } = dayRange(day);
