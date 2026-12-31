@@ -45,6 +45,14 @@ const designPreview = (theme, companyName) => html`<div class="design-preview" s
   <div class="design-preview__btn">${t('ds.sampleButton')}</div></div>`;
 
 const FEATURES = ['service', 'song', 'bottle', 'gift', 'loyalty', 'referral', 'spin', 'events', 'games', 'support', 'bot', 'pets'];
+/** Home shortcuts admin can pin up front (max 6); everything else sits behind 更多功能. Order here is the home order. */
+const HOME_SHORTCUTS = ['order', 'songs', 'topup', 'bottles', 'orders', 'coupons', 'member', 'book', 'menu', 'queue', 'buddy', 'games', 'spin', 'rewards', 'invite', 'events', 'earn', 'history', 'pets', 'support'];
+const offersText = (offers) => (offers ?? []).map((o) => `${o.amountFen / 100}:${o.bonusFen / 100}`).join('\n');
+const parseOffers = (text) => String(text ?? '').split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean).map((line) => {
+  const [a, b] = line.split(/[:：]/).map((x) => Math.round(Number(x) * 100));
+  if (!Number.isInteger(a) || a <= 0 || !Number.isInteger(b) || b < 0) throw new Error(line);
+  return { amountFen: a, bonusFen: b };
+});
 const PRIZE_KINDS = ['none', 'points', 'voucher'];
 const PERCENT = 100;
 
@@ -79,6 +87,9 @@ export function guestAdminSections(reload) {
     { id: 'ppy', label: t('ga.pointsPerYuan'), value: settings.pointsPerYuan },
     { id: 'ref', label: t('ga.referralPoints'), value: settings.referralPoints },
     { id: 'spin', label: t('ga.spinCost'), value: settings.spinCost },
+    { id: 'home', label: t('ga.homeShortcuts'), value: (settings.home?.shortcuts ?? []).map((s) => t(`ga.home.${s}`)).join(' · ') },
+    { id: 'popup', label: t('ga.topupPopup'), value: onOff(settings.home?.topupPopup !== false) },
+    { id: 'offers', label: t('ga.topupOffers'), value: offersText(settings.home?.topupOffers).replaceAll('\n', ' · ') || '-' },
   ];
 
   const prizeTable = (rows, caption) => {
@@ -150,12 +161,18 @@ export function guestAdminSections(reload) {
           { name: 'pointsPerYuan', label: t('ga.pointsPerYuan'), type: 'int', min: 0, max: 100, value: settings.pointsPerYuan },
           { name: 'referralPoints', label: t('ga.referralPoints'), type: 'int', min: 0, value: settings.referralPoints },
           { name: 'spinCost', label: t('ga.spinCost'), type: 'int', min: 1, value: settings.spinCost },
+          { name: 'homeShortcuts', label: t('ga.homeShortcuts'), type: 'checks', value: settings.home?.shortcuts ?? [],
+            options: HOME_SHORTCUTS.map((s) => ({ value: s, label: t(`ga.home.${s}`) })), hint: t('ga.homeShortcutsHint') },
+          { name: 'topupPopup', label: t('ga.topupPopup'), type: 'checkbox', value: settings.home?.topupPopup !== false },
+          { name: 'topupOffers', label: t('ga.topupOffers'), type: 'textarea', value: offersText(settings.home?.topupOffers), hint: t('ga.topupOffersHint') },
         ],
         onSubmit: async (v) => {
           await patch('/api/guest-settings', {
             listed: v.listed,
             features: Object.fromEntries(FEATURES.map((f) => [f, v[f]])),
             pointsPerYuan: v.pointsPerYuan ?? 0, referralPoints: v.referralPoints ?? 0, spinCost: v.spinCost ?? 1,
+            home: { shortcuts: HOME_SHORTCUTS.filter((s) => v.homeShortcuts.includes(s)).slice(0, 6),
+              topupPopup: v.topupPopup, topupOffers: parseOffers(v.topupOffers) },
           });
           toast(t('ga.saved'), 'success');
           await reload();

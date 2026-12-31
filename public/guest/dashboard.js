@@ -25,7 +25,7 @@ addStrings({
     'db.noActivity': 'Nothing yet. Your orders, points and requests will show here.', 'db.upcoming': 'Your next booking',
     'db.order': 'Order', 'db.menu': 'Menu', 'db.book': 'Book', 'db.songs': 'Songs', 'db.games': 'Games', 'db.spin': 'Prize wheel',
     'db.rewards': 'Rewards', 'db.invite': 'Invite', 'db.events': 'Events', 'db.history': 'History', 'db.pets': 'Pets', 'db.support': 'Contact', 'db.buddy': 'Buddy Tables',
-    'db.activity': 'Activity', 'db.location': 'Location', 'db.switch': 'Switch merchant', 'db.switchSub': 'Your other places, or find a new one',
+    'db.activity': 'Activity', 'db.topup': 'Top up', 'db.takeWine': 'Take wine', 'db.myOrders': 'Orders', 'db.more': 'More', 'db.moreSub': 'Buddy tables, kept bottles and everything else', 'db.orderNow': 'Order now', 'db.close': 'Close', 'db.topupTitle': 'Membership card · Stored value', 'db.topupBonus': 'bonus', 'db.topupGo': 'Top up', 'db.topupHint': 'Top up once, pay faster all night. Ask staff about stored-value offers.', 'db.location': 'Location', 'db.switch': 'Switch merchant', 'db.switchSub': 'Your other places, or find a new one',
     'db.current': 'Current', 'db.findMore': 'Find more places', 'db.noPlaces': 'You have not visited any other place yet.',
     'db.map': 'Map', 'db.orderAt': 'Order · {store}', 'db.voucherGot': 'Voucher', 'db.atTable': 'Table {table} · {store}',
     'me.title': 'Me', 'me.account': 'My account', 'me.settings': 'Settings', 'me.walletSub': 'Balance, top-ups and stored bottles',
@@ -55,7 +55,7 @@ addStrings({
     'db.noActivity': '暂无动态。您的订单、积分和请求会显示在这里。', 'db.upcoming': '即将到来的预订',
     'db.order': '点单', 'db.menu': '菜单', 'db.book': '预订', 'db.songs': '点歌', 'db.games': '游戏', 'db.spin': '幸运转盘',
     'db.rewards': '积分福利', 'db.invite': '邀请', 'db.events': '活动', 'db.history': '记录', 'db.pets': '宠物', 'db.support': '联系门店', 'db.buddy': '拼桌酒友',
-    'db.activity': '动态', 'db.location': '门店', 'db.switch': '切换商家', 'db.switchSub': '去过的其他商家，或发现新商家',
+    'db.activity': '动态', 'db.topup': '充值', 'db.takeWine': '取酒', 'db.myOrders': '订单', 'db.more': '更多功能', 'db.moreSub': '拼桌、存酒等其他功能', 'db.orderNow': '即刻下单', 'db.close': '关闭', 'db.topupTitle': '会员储值尊享', 'db.topupBonus': '赠送', 'db.topupGo': '去充值', 'db.topupHint': '储值一次，全晚买单更快。可向服务员咨询充值优惠。', 'db.location': '门店', 'db.switch': '切换商家', 'db.switchSub': '去过的其他商家，或发现新商家',
     'db.current': '当前', 'db.findMore': '发现更多商家', 'db.noPlaces': '您还没有去过其他商家。',
     'db.map': '导航', 'db.orderAt': '订单 · {store}', 'db.voucherGot': '兑换券', 'db.atTable': '{table} 桌 · {store}',
     'me.title': '我的', 'me.account': '我的账户', 'me.settings': '设置', 'me.walletSub': '余额、充值与存酒',
@@ -161,26 +161,32 @@ function quickActions(v, store) {
   const co = `/g/${enc(v.company.code)}`;
   const at = store ? `${co}/${enc(store.code)}` : co;
   const f = v.features ?? {};
-  return [
-    store && (v.orderAhead ? { href: `${at}/order`, icon: 'bag', label: t('db.order') } : { href: `${at}/menu`, icon: 'menu', label: t('db.menu') }),
-    store && v.orderAhead && { href: `${at}/menu`, icon: 'menu', label: t('db.menu') },
-    store && v.bookings !== false && { href: `${at}/book`, icon: 'calendar', label: t('db.book') },
-    v.tables !== false && { href: `${co}/queue`, icon: 'users', label: t('qu.home') },
-    v.buddy && { href: `${co}/buddy`, icon: 'users', label: t('db.buddy') },
-    f.song && { href: `${co}/songs`, icon: 'music', label: t('db.songs') },
-    (f.games || (f.loyalty && f.spin)) && { href: `${co}/games`, icon: 'dice', label: t('db.games') },
-    f.loyalty && f.spin && { href: `${co}/spin`, icon: 'wheel', label: t('db.spin') },
-    f.loyalty && { href: `${co}/rewards`, icon: 'gift', label: t('db.rewards') },
-    f.loyalty && f.referral && { href: `${co}/invite`, icon: 'users', label: t('db.invite') },
-    v.distribution && { href: `${co}/earn`, icon: 'wallet', label: t('ds.home') },
-    f.events && { href: `${co}/events`, icon: 'star', label: t('db.events') },
-    f.bottle && { href: `${co}/bottles`, icon: 'gift', label: t('db.bottles') },
-    f.loyalty && { href: `${co}/rewards`, icon: 'ticket', label: t('db.coupons') },
-    { href: `${co}/wallet`, icon: 'wallet', label: t('db.card') },
-    { href: `${co}/history`, icon: 'clock', label: t('db.history') },
-    f.pets && { href: `${co}/pets`, icon: 'paw', label: t('db.pets') },
-    f.support && { href: `${co}/support`, icon: 'chat', label: t('db.support') },
+  const all = [
+    store && { id: 'order', href: v.orderAhead ? `${at}/order` : `${at}/menu`, icon: 'bag', label: t('db.orderNow'), sub: 'TO ORDER' },
+    store && { id: 'menu', href: `${at}/menu`, icon: 'menu', label: t('db.menu') },
+    store && v.bookings !== false && { id: 'book', href: `${at}/book`, icon: 'calendar', label: t('db.book') },
+    v.tables !== false && { id: 'queue', href: `${co}/queue`, icon: 'users', label: t('qu.home') },
+    v.buddy && { id: 'buddy', href: `${co}/buddy`, icon: 'users', label: t('db.buddy') },
+    f.song && { id: 'songs', href: `${co}/songs`, icon: 'music', label: t('db.songs'), sub: 'REQUEST SONGS' },
+    (f.games || (f.loyalty && f.spin)) && { id: 'games', href: `${co}/games`, icon: 'dice', label: t('db.games') },
+    f.loyalty && f.spin && { id: 'spin', href: `${co}/spin`, icon: 'wheel', label: t('db.spin') },
+    f.loyalty && { id: 'rewards', href: `${co}/rewards`, icon: 'gift', label: t('db.rewards') },
+    f.loyalty && f.referral && { id: 'invite', href: `${co}/invite`, icon: 'users', label: t('db.invite') },
+    v.distribution && { id: 'earn', href: `${co}/earn`, icon: 'wallet', label: t('ds.home') },
+    f.events && { id: 'events', href: `${co}/events`, icon: 'star', label: t('db.events') },
+    f.bottle && { id: 'bottles', href: `${co}/bottles`, icon: 'gift', label: t('db.takeWine'), sub: 'TAKE OUT' },
+    f.loyalty && { id: 'coupons', href: `${co}/rewards`, icon: 'ticket', label: t('db.coupons'), sub: 'CARD' },
+    { id: 'topup', href: `${co}/wallet`, icon: 'wallet', label: t('db.topup'), sub: 'TOP UP' },
+    { id: 'member', href: `${co}/wallet`, icon: 'user', label: t('db.card'), sub: 'VIP' },
+    { id: 'orders', href: `${co}/history`, icon: 'receipt', label: t('db.myOrders'), sub: 'ORDER' },
+    { id: 'history', href: `${co}/history`, icon: 'clock', label: t('db.history') },
+    f.pets && { id: 'pets', href: `${co}/pets`, icon: 'paw', label: t('db.pets') },
+    f.support && { id: 'support', href: `${co}/support`, icon: 'chat', label: t('db.support') },
   ].filter(Boolean);
+  const byId = new Map(all.map((a) => [a.id, a]));
+  const picked = (v.home?.shortcuts ?? []).map((id) => byId.get(id)).filter(Boolean).slice(0, 6);
+  const home = picked.length ? picked : all.slice(0, 6);
+  return { all, home, more: all.filter((a) => !home.includes(a)) };
 }
 
 const MAP_SEARCH = 'https://uri.amap.com/search';
@@ -212,8 +218,57 @@ function wifiHtml(store) {
     ${store.wifiPassword && html`<button type="button" class="g-btn g-btn--small" data-copy="${store.wifiPassword}">${t('db.copy')}</button>`}</div>`;
 }
 
-const quickGrid = (actions) => html`<nav class="g-quick" aria-label="${t('db.quick')}">${actions.map((a) =>
-  html`<a class="g-quick__item" href="${a.href}" data-link><span class="g-quick__icon">${icon(a.icon)}</span><span class="g-quick__label">${a.label}</span></a>`)}</nav>`;
+const tile = (a, big = false) => html`<a class="g-tilebtn ${big ? 'g-tilebtn--big' : ''}" href="${a.href}" data-link>
+  <span class="g-tilebtn__icon">${icon(a.icon)}</span>
+  <span class="g-tilebtn__text"><strong>${a.label}</strong>${a.sub && html`<small>${a.sub}</small>`}</span></a>`;
+
+/** INS.LIVE home: one big order tile, then the other main shortcuts as large tiles (max 6), rest behind 更多功能. */
+const homeTiles = (v, actions) => {
+  const [first, ...rest] = actions.home;
+  return html`<nav class="g-hometiles" aria-label="${t('db.quick')}">
+    ${first && tile(first, true)}
+    <div class="g-hometiles__grid">${rest.map((a) => tile(a))}</div>
+    ${actions.more.length > 0 && html`<a class="g-moretile" href="/g/${enc(v.company.code)}/more" data-link>
+      <span class="g-tilebtn__icon">${icon('menu')}</span>
+      <span class="g-tilebtn__text"><strong>${t('db.more')}</strong><small>${t('db.moreSub')}</small></span>${icon('chevron')}</a>`}
+  </nav>`;
+};
+
+/** Everything not on the home screen: buddy tables, kept bottles, games and the rest. */
+export function mountMore(root, v, store) {
+  const actions = quickActions(v, store);
+  setHtml(root, html`${pageHead(t('db.more'), t('db.moreSub'))}
+    <nav class="g-hometiles" aria-label="${t('db.more')}"><div class="g-hometiles__grid">${actions.more.map((a) => tile(a))}</div></nav>
+    ${whereHtml(store)}${wifiHtml(store)}`);
+}
+
+/** First scan of the session: stored-value ad with a close X, like INS.LIVE. Tiers only when admin set them. */
+function topupPopup(v) {
+  const home = v.home ?? {};
+  if (home.topupPopup === false) return;
+  const key = `nightpos.topup.${v.company.code}`;
+  try { if (sessionStorage.getItem(key)) return; } catch { /* blocked storage: show once per mount */ }
+  const offers = home.topupOffers ?? [];
+  const el = document.createElement('div');
+  el.className = 'g-popup';
+  el.innerHTML = '';
+  setHtml(el, html`<div class="g-popup__scrim" data-close></div>
+    <section class="g-popup__card" role="dialog" aria-modal="true" aria-label="${t('db.topupTitle')}">
+      <button type="button" class="g-popup__x" data-close aria-label="${t('db.close')}">×</button>
+      <p class="g-popup__eyebrow">MEMBERSHIP CARD · STORED VALUE</p>
+      <h2 class="g-popup__title">${t('db.topupTitle')}</h2>
+      ${offers.length ? html`<ul class="g-popup__tiers">${offers.map((o) => html`<li>
+        <span>${t('db.topup')} <strong class="g-num">${shortMoney(o.amountFen)}</strong></span>
+        <span class="g-popup__bonus">${t('db.topupBonus')} <strong class="g-num">${shortMoney(o.bonusFen)}</strong></span></li>`)}</ul>`
+        : html`<p class="g-popup__hint">${t('db.topupHint')}</p>`}
+      <a class="g-btn g-btn--primary g-btn--block" href="/g/${enc(v.company.code)}/wallet" data-link data-close>${t('db.topupGo')}</a>
+    </section>`);
+  const close = () => { try { sessionStorage.setItem(key, '1'); } catch { /* ignore */ } el.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); });
+  document.addEventListener('keydown', onKey);
+  document.body.append(el);
+}
 
 function switcherHtml(v, store) {
   const logo = v.theme?.logo;
@@ -270,13 +325,13 @@ function upcomingHtml(v, a) {
  */
 export async function mountDashboard(root, v, { store, navigate, newsHtml, coverHtml }) {
   const co = `/g/${enc(v.company.code)}`;
-  setHtml(root, html`${switcherHtml(v, store)}
-    ${!session.customer && coverHtml}
+  setHtml(root, html`${coverHtml}
+    ${switcherHtml(v, store)}
     <div data-member>${session.customer ? html`<div class="g-skel g-skel--card"></div>` : ''}</div>
     ${tableCardHtml(v)}
+    ${homeTiles(v, quickActions(v, store))}
     ${whereHtml(store)}
     ${wifiHtml(store)}
-    <h2 class="g-cat">${t('db.quick')}</h2>${quickGrid(quickActions(v, store))}
     <div data-performers></div>
     ${newsHtml}
     <div data-recent></div>`);
@@ -293,6 +348,7 @@ export async function mountDashboard(root, v, { store, navigate, newsHtml, cover
     rememberStore(v, next);
     navigate(`${co}/${enc(next.code)}`);
   });
+  topupPopup(v);
   void showPerformers(root.querySelector('[data-performers]'), v.company.code, v.stores.length > 1);
   const memberEl = root.querySelector('[data-member]');
   if (!session.customer) {

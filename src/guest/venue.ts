@@ -77,6 +77,7 @@ export async function venueInfo(db: Db, company: string) {
   const { type, modules } = await businessOf(db, t.id);
   return {
     company: { name: t.name, code: t.code }, stores, features: (await guestSettings(db, t.id)).features,
+    home: (await guestSettings(db, t.id)).home,
     business: type, orderAhead: modules.delivery, bookings: modules.bookings, tables: modules.tables, buddy: modules.drinkingBuddy,
     theme: await themeOf(db, t.id, t.code), news: await guestNews(db, t.id), distribution: await distributionEnabled(db, t.id),
   };

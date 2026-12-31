@@ -818,6 +818,16 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
         expires_at BIGINT NOT NULL)`,
     ],
   },
+  {
+    // INS.LIVE-style guest home: admin picks up to 6 home shortcuts (the rest sit
+    // behind 更多功能) plus the first-scan top-up popup and its stored-value tiers.
+    id: 30,
+    statements: [
+      "ALTER TABLE guest_settings ADD COLUMN IF NOT EXISTS home_shortcuts TEXT NOT NULL DEFAULT '[]'",
+      "ALTER TABLE guest_settings ADD COLUMN IF NOT EXISTS topup_offers TEXT NOT NULL DEFAULT '[]'",
+      'ALTER TABLE guest_settings ADD COLUMN IF NOT EXISTS topup_popup BOOLEAN NOT NULL DEFAULT TRUE',
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {
