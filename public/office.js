@@ -129,7 +129,7 @@ function decide(el, reload) {
 // ---------- joins ----------
 
 async function joins(el) {
-  state.joins = await get('/api/joins');
+  [state.joins, state.departments] = await Promise.all([get('/api/joins'), get('/api/departments').catch(() => [])]);
   setHtml(el, html`<p class="hint">${t('office.joinsHint')}</p>
     <div class="panel">${dataTable({ caption: t('office.joins'), empty: t('office.noJoins'), rows: state.joins, cols: [
       { label: t('office.who'), cell: (j) => html`<strong>${j.name}</strong><br><span class="muted">${j.username} · ${j.phone}</span>` },
@@ -145,10 +145,14 @@ function approveJoin(el, reload) {
   const j = state.joins.find((x) => x.id === Number(el.dataset.id));
   return formDialog({
     title: t('office.approveTitle', { name: j.name }), intro: t('office.approveJoinIntro'),
-    fields: [{ name: 'role', label: t('office.role'), type: 'select', value: j.defaultRole, options: JOINABLE_ROLES.map((r) => ({ value: r, label: roleLabel(r) })) }],
+    fields: [
+      { name: 'role', label: t('office.role'), type: 'select', value: j.defaultRole, options: JOINABLE_ROLES.map((r) => ({ value: r, label: roleLabel(r) })) },
+      { name: 'departmentId', label: t('office.department'), type: 'select', value: '',
+        options: [{ value: '', label: t('office.noDept') }, ...(state.departments ?? []).filter((d) => d.active).map((d) => ({ value: String(d.id), label: d.name }))] },
+    ],
     submit: 'office.approve',
     onSubmit: async (v) => {
-      await post(`/api/joins/${j.id}/approve`, { role: v.role });
+      await post(`/api/joins/${j.id}/approve`, { role: v.role, departmentId: v.departmentId || undefined });
       toast(t('office.joinApproved', { name: j.name, username: j.username }), 'success');
       await reload();
     },
@@ -165,12 +169,11 @@ async function departments(el) {
     <p class="hint">${t('office.departmentsHint')}</p>
     <div class="panel">${dataTable({ caption: t('office.departments'), empty: t('office.noDepartments'), rows: state.departments, cols: [
       { label: t('office.department'), cell: (d) => html`<strong>${d.name}</strong>${!d.active ? html` ${badge(t('common.inactive'), 'neutral', '—')}` : ''}<br><span class="muted">${d.storeName}</span>` },
-      { label: t('office.joinCode'), cell: (d) => html`<code class="join-code">${d.joinCode}</code>` },
       { label: t('office.defaultRole'), cell: (d) => roleLabel(d.defaultRole) },
       { label: t('office.staffCount'), cell: (d) => String(d.staff), num: true },
       { label: t('common.actions'), cell: (d) => html`<div class="row">
         <button type="button" class="btn btn--small btn--ghost" data-action="editDepartment" data-id="${d.id}">${t('common.edit')}</button>
-        <button type="button" class="btn btn--small btn--ghost" data-action="newCode" data-id="${d.id}">${t('office.newCode')}</button></div>` },
+</div>` },
     ] })}</div>
     <div class="panel">${dataTable({ caption: t('office.staffDepartments'), empty: t('common.noData'), rows: people, cols: [
       { label: t('office.who'), cell: (s) => html`<strong>${s.name}</strong><br><span class="muted">${roleLabel(s.role)}</span>` },
@@ -370,17 +373,15 @@ export function mountOffice(root) {
   });
 }
 
-/** "Join with a code" on the sign-in screen: staff sign themselves up and wait for a manager. */
-export function openJoinDialog(company) {
+/** "New staff? Join" on the sign-in screen: name + ID + PIN, no codes; an admin approves. */
+export function openJoinDialog() {
   return formDialog({
     title: t('join.title'), intro: t('join.intro'),
     fields: [
-      { name: 'company', label: t('login.company'), required: true, value: company ?? '' },
-      { name: 'joinCode', label: t('join.code'), required: true, hint: t('join.codeHint') },
       { name: 'name', label: t('join.name'), required: true },
-      { name: 'phone', label: t('join.phone'), type: 'tel', required: true },
       { name: 'username', label: t('login.username'), required: true, hint: t('join.usernameHint') },
       { name: 'pin', label: t('login.pin'), type: 'pin', required: true, hint: t('join.pinHint') },
+      { name: 'phone', label: t('join.phone'), type: 'tel' },
     ],
     submit: 'join.submit',
     onSubmit: async (v) => {
