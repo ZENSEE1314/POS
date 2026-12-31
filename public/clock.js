@@ -1,8 +1,9 @@
 // Header widgets for every staff member: clock in / clock out, and messages from managers (broadcasts).
 import { t } from './i18n.js';
-import { get, post, readStore, writeStore } from './session.js';
-import { html, setHtml, fmtTime, fmtDateTime } from './util.js';
-import { confirmDialog, notifyError, toast } from './ui.js';
+import { app, get, post, readStore, writeStore } from './session.js';
+import { qrSvg } from './qr.js';
+import { html, raw, setHtml, fmtTime, fmtDateTime } from './util.js';
+import { infoDialog, notifyError, toast } from './ui.js';
 
 const SEEN_KEY = 'nightpos.newsSeen';
 const SEEN_KEEP = 50;
@@ -46,23 +47,56 @@ export async function refreshHeaderWidgets() {
   } catch { /* offline: nothing to show */ }
 }
 
+const ISSUERS = ['security', 'manager', 'owner'];
+let qrTimer = null;
+
+/** Clocking is scan-only: staff scan the rotating QR security / main admin / manager shows. */
+async function openClockQr() {
+  const canShow = ISSUERS.includes(app.actor?.role);
+  const dlg = infoDialog(t('clock.qrTitle'), html`<div class="table-qr">
+    <p class="hint">${t(canShow ? 'clock.showHint' : 'clock.scanHint')}</p>
+    <div id="clock-qr-box"></div><p class="hint" id="clock-qr-meta"></p></div>`);
+  if (!canShow) return;
+  const box = dlg.querySelector('#clock-qr-box');
+  const meta = dlg.querySelector('#clock-qr-meta');
+  const draw = async () => {
+    if (!dlg.open) { clearInterval(qrTimer); return; }
+    try {
+      const r = await get('/api/attendance/clock-qr');
+      const url = `${location.origin}/admin#clockQr=${encodeURIComponent(r.token)}`;
+      setHtml(box, raw(qrSvg(url, t('clock.qrTitle')) ?? ''));
+      let left = Math.round((r.refreshMs ?? 30_000) / 1000);
+      meta.textContent = `${r.issuer} · ${t('clock.refreshIn', { s: left })}`;
+      clearInterval(qrTimer);
+      qrTimer = setInterval(() => {
+        if (!dlg.open) { clearInterval(qrTimer); return; }
+        left -= 1;
+        if (left <= 0) { clearInterval(qrTimer); draw(); }
+        else meta.textContent = `${r.issuer} · ${t('clock.refreshIn', { s: left })}`;
+      }, 1000);
+    } catch (e) { notifyError(e); }
+  };
+  dlg.addEventListener('close', () => clearInterval(qrTimer), { once: true });
+  draw();
+}
+
+/** A scanned clock QR (#clockQr=…) toggles in/out once signed in. */
+export async function consumeClockQr(token) {
+  if (!token) return;
+  try {
+    const r = await post('/api/attendance/clock-qr', { token });
+    shift = r.action === 'in' ? { id: r.id, clockIn: r.clockIn } : null;
+    renderClock();
+    toast(r.action === 'in'
+      ? t('clock.inDone', { time: fmtTime(r.clockIn) })
+      : t('clock.outDone', { hours: ((r.clockOut - r.clockIn) / 3_600_000).toFixed(1) }), 'success');
+  } catch (e) { notifyError(e); }
+}
+
 export const clockActions = {
-  clockIn: async () => {
-    try {
-      shift = await post('/api/attendance/clock-in');
-      renderClock();
-      toast(t('clock.inDone', { time: fmtTime(shift.clockIn) }), 'success');
-    } catch (e) { notifyError(e); }
-  },
-  clockOut: async () => {
-    if (!await confirmDialog({ title: t('clock.out'), message: t('clock.outAsk', { time: fmtTime(shift.clockIn) }), submit: 'clock.out' })) return;
-    try {
-      const r = await post('/api/attendance/clock-out');
-      shift = null;
-      renderClock();
-      toast(t('clock.outDone', { hours: ((r.clockOut - r.clockIn) / 3_600_000).toFixed(1) }), 'success');
-    } catch (e) { notifyError(e); }
-  },
+  clockIn: openClockQr,
+  clockOut: openClockQr,
+  clockQr: openClockQr,
   newsSeen: (el) => {
     writeStore(localStorage, SEEN_KEY, JSON.stringify([Number(el.dataset.id), ...seenIds()].slice(0, SEEN_KEEP)));
     el.closest('.news')?.remove();

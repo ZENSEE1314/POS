@@ -4,7 +4,7 @@ import type { Actor, Role } from './auth.ts';
 import { hashPin, isTenantWide, require_, whoOf } from './auth.ts';
 import { ensureReferralCode } from './resellers.ts';
 
-const ROLES: Role[] = ['host', 'waiter', 'cashier', 'manager', 'finance', 'owner'];
+const ROLES: Role[] = ['host', 'waiter', 'cashier', 'security', 'manager', 'finance', 'owner'];
 const MIN_PIN_LENGTH = 4;
 const MAX_TEXT_LENGTH = 200;
 

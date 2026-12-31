@@ -44,6 +44,7 @@ function groups() {
       { id: 'deposit', icon: 'deposit', action: 'deposits', show: can('booking.create') },
       { id: 'tip', icon: 'tip', action: 'tip', show: can('order.add') },
       { id: 'clock', icon: 'clock', action: onShift ? 'clockOut' : 'clockIn', show: true, label: onShift ? 'home.tile.clockOut' : 'home.tile.clockIn' },
+      { id: 'clockQr', icon: 'check', action: 'clockQr', show: ['security', 'manager', 'owner'].includes(app.actor?.role), label: 'home.tile.clockQr' },
       { id: 'analysis', icon: 'chart', tab: 'reports', show: can('audit.read') },
     ] },
     { id: 'floor', tiles: [

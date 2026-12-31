@@ -989,6 +989,15 @@ const MIGRATIONS: Array<{ id: number; statements: string[] }> = [
       "ALTER TABLE crm_contacts ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT ''",
     ],
   },
+  {
+    // Rotating clock QR: per-company HMAC secret; only security / main admin
+    // (owner) / manager may display a code, staff must scan it to clock in/out.
+    id: 42,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS clock_qr_keys (
+        tenant_id BIGINT PRIMARY KEY REFERENCES tenants(id), secret TEXT NOT NULL, created_at BIGINT NOT NULL)`,
+    ],
+  },
 ];
 
 async function migrate(db: Db): Promise<void> {

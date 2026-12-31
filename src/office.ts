@@ -15,7 +15,7 @@ const MAX_TEXT = 300;
 const MAX_NAME = 40;
 const MIN_PIN = 4;
 /** Roles a manager may hand out when approving a join; owner and finance are created by the owner in HQ. */
-const JOINABLE_ROLES: Role[] = ['host', 'waiter', 'cashier', 'manager'];
+const JOINABLE_ROLES: Role[] = ['host', 'waiter', 'cashier', 'security', 'manager'];
 export const REQUEST_KINDS = ['leave', 'missed_clock', 'expense', 'purchase', 'resign', 'other'] as const;
 type RequestKind = typeof REQUEST_KINDS[number];
 const DAY_MS = 86_400_000;
@@ -50,7 +50,7 @@ function departmentInput(actor: Actor, b: Record<string, unknown>) {
   const name = text(b.name, MAX_NAME);
   if (!name) throw new DomainError('department name required', 422);
   const defaultRole = text(b.defaultRole) as Role || 'waiter';
-  if (!JOINABLE_ROLES.includes(defaultRole)) throw new DomainError('default role must be host, waiter, cashier or manager', 422);
+  if (!JOINABLE_ROLES.includes(defaultRole)) throw new DomainError('default role must be host, waiter, cashier, security or manager', 422);
   const storeId = isTenantWide(actor.role) && b.storeId !== undefined ? Number(b.storeId) : actor.storeId;
   return { name, defaultRole, storeId };
 }
@@ -173,8 +173,8 @@ export async function approveJoin(db: Db, actor: Actor, id: number, b: Record<st
     const j = await pendingJoin(t, actor, id);
     // WeChat click-to-sign-in: approved = admin (owner) by default for testing.
     const role = (text(b.role) || (j.wechat_mp_openid ? 'owner' : j.default_role) || 'waiter') as Role;
-    if (role !== 'owner' && !JOINABLE_ROLES.includes(role)) throw new DomainError('role must be host, waiter, cashier, manager or owner', 422);
-    if ((role === 'manager' || role === 'owner') && actor.role !== 'owner') throw new DomainError('only the owner can approve a new manager or admin', 403);
+    if (role !== 'owner' && !JOINABLE_ROLES.includes(role)) throw new DomainError('role must be host, waiter, cashier, security, manager or owner', 422);
+    if ((role === 'manager' || role === 'owner' || role === 'security') && actor.role !== 'owner') throw new DomainError('only the owner can approve a new manager, security or admin', 403);
     if (await t.one('SELECT 1 AS x FROM employees WHERE lower(username) = lower(?)', [j.username])) {
       throw new DomainError('username already used', 409);
     }

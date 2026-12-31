@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Db } from './db.ts';
 import { audit, DomainError } from './db.ts';
 import type { Actor } from './auth.ts';
@@ -38,35 +39,93 @@ function shiftTimes(input: ShiftInput): { clockIn: number; clockOut: number } {
 /** Owner and finance may roll up every store; everyone else sees their own store. */
 const wideScope = (actor: Actor, all: boolean) => all && isTenantWide(actor.role);
 
-// ---------- clocking in and out (every staff member, for themselves) ----------
+// ---------- clocking in and out (scan the rotating QR from security / main admin / manager) ----------
+
+/** Only security, the main admin (owner) or a manager may display the clock QR. */
+export const CLOCK_QR_ISSUERS = ['security', 'manager', 'owner'];
+export const canIssueClockQr = (actor: Actor) => CLOCK_QR_ISSUERS.includes(actor.role);
+/** Display refreshes every 30s; a code stays valid 90s so a scan + sign-in can finish. */
+const CLOCK_QR_TTL_MS = 90_000;
 
 export function myAttendance(db: Db, actor: Actor) {
   return db.one(
     `SELECT id, store_id AS "storeId", clock_in AS "clockIn" FROM attendance WHERE employee_id = ? AND clock_out IS NULL`, [actor.id]).then((r) => r ?? null);
 }
 
-export async function clockIn(db: Db, actor: Actor) {
-  return db.tx(async (t) => {
-    // Locks the employee row so two taps at once cannot both open a shift.
-    await t.one('SELECT id FROM employees WHERE id = ? FOR UPDATE', [actor.id]);
-    if (await t.one('SELECT 1 AS x FROM attendance WHERE employee_id = ? AND clock_out IS NULL', [actor.id])) {
-      throw new DomainError('already clocked in', 409);
-    }
-    const now = Date.now();
-    const id = await t.insert('INSERT INTO attendance (tenant_id, store_id, employee_id, clock_in) VALUES (?,?,?,?)', [actor.tenantId, actor.storeId, actor.id, now]);
-    await audit(t, whoOf(actor), 'attendance.in', 'attendance', id, {});
-    return { id, clockIn: now };
-  });
+async function qrSecret(db: Db, tenantId: number): Promise<string> {
+  await db.run('INSERT INTO clock_qr_keys (tenant_id, secret, created_at) VALUES (?,?,?) ON CONFLICT (tenant_id) DO NOTHING',
+    [tenantId, randomBytes(32).toString('hex'), Date.now()]);
+  const row = await db.one('SELECT secret FROM clock_qr_keys WHERE tenant_id = ?', [tenantId]);
+  return row.secret;
 }
 
-export async function clockOut(db: Db, actor: Actor) {
+const b64 = (v: string) => Buffer.from(v).toString('base64url');
+const signQr = (secret: string, payload: string) => createHmac('sha256', secret).update(payload).digest('base64url');
+
+/** A fresh rotating code for the issuer to display; staff scan it to clock in or out. */
+export async function issueClockQr(db: Db, actor: Actor) {
+  if (!canIssueClockQr(actor)) throw new DomainError('only security, the main admin or a manager can show the clock QR', 403);
+  const secret = await qrSecret(db, actor.tenantId);
+  const expiresAt = Date.now() + CLOCK_QR_TTL_MS;
+  const payload = b64(JSON.stringify({ t: actor.tenantId, s: actor.storeId, i: actor.id, exp: expiresAt, n: randomBytes(6).toString('hex') }));
+  return { token: `${payload}.${signQr(secret, payload)}`, expiresAt, refreshMs: 30_000, issuer: actor.name, issuerRole: actor.role };
+}
+
+/** Verifies a scanned code inside the clock transaction; returns the issuer id. */
+async function verifyClockQr(t: Db, actor: Actor, token: unknown): Promise<number> {
+  const bad = () => new DomainError('scan the current QR shown by security, the main admin or a manager', 403);
+  if (typeof token !== 'string' || !token.includes('.')) throw bad();
+  const [payload, sig] = token.split('.');
+  const key = await t.one('SELECT secret FROM clock_qr_keys WHERE tenant_id = ?', [actor.tenantId]);
+  if (!key) throw bad();
+  const expected = Buffer.from(signQr(key.secret, payload));
+  const given = Buffer.from(sig ?? '');
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw bad();
+  let p: any;
+  try { p = JSON.parse(Buffer.from(payload, 'base64url').toString()); } catch { throw bad(); }
+  if (p.t !== actor.tenantId || p.s !== actor.storeId || typeof p.exp !== 'number' || p.exp < Date.now()) throw bad();
+  const issuer = await t.one('SELECT role, store_id, tenant_id, active FROM employees WHERE id = ?', [p.i]);
+  if (!issuer || !issuer.active || issuer.tenant_id !== actor.tenantId || !CLOCK_QR_ISSUERS.includes(issuer.role)
+    || (issuer.store_id !== null && issuer.store_id !== actor.storeId)) throw bad();
+  return Number(p.i);
+}
+
+async function doClockIn(t: Db, actor: Actor, issuerId: number) {
+  await t.one('SELECT id FROM employees WHERE id = ? FOR UPDATE', [actor.id]);
+  if (await t.one('SELECT 1 AS x FROM attendance WHERE employee_id = ? AND clock_out IS NULL', [actor.id])) {
+    throw new DomainError('already clocked in', 409);
+  }
+  const now = Date.now();
+  const id = await t.insert('INSERT INTO attendance (tenant_id, store_id, employee_id, clock_in) VALUES (?,?,?,?)', [actor.tenantId, actor.storeId, actor.id, now]);
+  await audit(t, whoOf(actor), 'attendance.in', 'attendance', id, { via: 'qr', issuerId });
+  return { id, clockIn: now, action: 'in' as const };
+}
+
+async function doClockOut(t: Db, actor: Actor, issuerId: number) {
+  const open = await t.one('SELECT * FROM attendance WHERE employee_id = ? AND clock_out IS NULL FOR UPDATE', [actor.id]);
+  if (!open) throw new DomainError('not clocked in', 409);
+  const now = Math.max(Date.now(), open.clock_in + 1);
+  await t.run('UPDATE attendance SET clock_out = ? WHERE id = ?', [now, open.id]);
+  await audit(t, whoOf(actor), 'attendance.out', 'attendance', open.id, { minutes: Math.round((now - open.clock_in) / 60_000), via: 'qr', issuerId });
+  return { id: open.id, clockIn: open.clock_in, clockOut: now, action: 'out' as const };
+}
+
+/** Clock in — only by scanning the rotating QR (no direct tap). */
+export async function clockIn(db: Db, actor: Actor, token?: unknown) {
+  return db.tx(async (t) => doClockIn(t, actor, await verifyClockQr(t, actor, token)));
+}
+
+/** Clock out — only by scanning the rotating QR (no direct tap). */
+export async function clockOut(db: Db, actor: Actor, token?: unknown) {
+  return db.tx(async (t) => doClockOut(t, actor, await verifyClockQr(t, actor, token)));
+}
+
+/** One scan toggles: not on shift -> clock in, on shift -> clock out. */
+export async function clockQr(db: Db, actor: Actor, token?: unknown) {
   return db.tx(async (t) => {
-    const open = await t.one('SELECT * FROM attendance WHERE employee_id = ? AND clock_out IS NULL FOR UPDATE', [actor.id]);
-    if (!open) throw new DomainError('not clocked in', 409);
-    const now = Math.max(Date.now(), open.clock_in + 1);
-    await t.run('UPDATE attendance SET clock_out = ? WHERE id = ?', [now, open.id]);
-    await audit(t, whoOf(actor), 'attendance.out', 'attendance', open.id, { minutes: Math.round((now - open.clock_in) / 60_000) });
-    return { id: open.id, clockIn: open.clock_in, clockOut: now };
+    const issuerId = await verifyClockQr(t, actor, token);
+    const open = await t.one('SELECT 1 AS x FROM attendance WHERE employee_id = ? AND clock_out IS NULL', [actor.id]);
+    return open ? doClockOut(t, actor, issuerId) : doClockIn(t, actor, issuerId);
   });
 }
 

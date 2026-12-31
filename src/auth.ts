@@ -2,7 +2,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import type { Db } from './db.ts';
 import { DomainError } from './db.ts';
 
-export type Role = 'host' | 'waiter' | 'cashier' | 'manager' | 'finance' | 'owner';
+export type Role = 'host' | 'waiter' | 'cashier' | 'security' | 'manager' | 'finance' | 'owner';
 export type Action =
   | 'booking.create' | 'table.open' | 'order.add' | 'order.gift' | 'order.void'
   | 'bill.discount' | 'bill.settle' | 'stash.write' | 'payroll.read' | 'payroll.write' | 'admin.write' | 'audit.read'
